@@ -15,6 +15,20 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.12.0] — 2026-05-20
+
+### Compatibility
+
+- **Foundry VTT v14 verified** — `module.json::compatibility.verified` `"13"` → `"14"`, `compatibility.maximum` `"13"` → `"14"`. **`minimum` stays at `"13"`** — no reason to drop v13 support yet (the dual hook on `renderPlayerList` / `renderPlayers` and the namespaced/legacy `FilePicker` resolver are tiny enough; revisit on a future v15 preview). `min-api-contract-version` stays at `"0.7.0"` — no dm-assistant payload changes are needed for v14.
+- **dnd5e ≥ 5.3.0 required** for v14 (the v14-compatible system release). The bridge already emits the dnd5e 5.3.0+ `attributes.senses.ranges` shape (`src/translators/dnd5e/statsBlock.ts:214-221`) so no translator change was needed.
+- **Campaign Codex 4.0.5** is verified on v14 (CC integration is not yet wired in the bridge anyway — zero-risk surface).
+
+### Internal
+
+- Foundry v13 → v14 migration SPIKE (#33) — full decision doc landed at [`docs/plans/foundry-v14-migration.md`](docs/plans/foundry-v14-migration.md). The audit found that **zero v14 breaking changes touch the bridge's API surface**: DialogV2, namespaced `FilePicker`, `_stats.compendiumSource`, the `renderPlayers` dual-hook, and the dnd5e 5.3 senses shape were all already in place. The migration collapsed from "umbrella with per-area sub-tickets" to "bump the manifest + smoke". Companion ticket `kajecode/dm-assistant#528` (templates / contract refresh) closed unworked — no contract drift.
+- CI release pipeline (#31) — tag push auto-attaches `module.json` + `module.zip` to the GitHub Release; replaces the manual `pnpm package` + `gh release upload`.
+
+
 ## [0.11.0] — 2026-05-17
 
 ### Added
