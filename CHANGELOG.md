@@ -15,6 +15,23 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.13.1] — 2026-05-21
+
+Patch for two issues surfaced during the v0.13.0 smoke against
+Foundry v14 + dnd5e 5.3.
+
+### Bug Fixes
+
+- **fix(translator/item): satisfy dnd5e 5.3 / Foundry v14 strict `img` validator.** dm-assistant's image route (`/api/object-generate/image/<slug>`) is extensionless; the stricter validators in v14 + dnd5e 5.3 reject the URL during `Item5e.updateSource()` with `img: does not have a valid file extension`. The bridge now appends a `#.png` URL fragment when no recognised image extension is present — fragments are browser-only (never sent in HTTP) so dm-a's route is unaffected, but Foundry's path-parser sees a `.png` suffix and passes the URL through. URLs that already carry a real extension are untouched.
+
+- **fix(folders): de-duplicate Item sub-folders on import (#35 regression).** `parentIdOf` only handled the *raw string* shape of `Folder#folder`. Foundry v12+ runtime instances resolve `folder` through a getter to the parent Folder *document object* — the old code read that as `null`, missed the existing-folder lookup, and minted a fresh `Weapons` (or `Spells`, `Potions`, …) leaf on every import. The helper now extracts `.id` from the resolved object shape, the bare string shape, and the legacy `parent` accessor — all three are normalised. Operators who hit the v0.13.0 bug will see the existing duplicate leaves re-used on next import; the empty extras can be deleted by hand or via the upcoming realign macro (`#36`).
+
+### Internal
+
+- +6 tests in `tests/folders.test.ts` (parent-object regression + legacy `parent` accessor coverage) and `tests/objectItem.test.ts` (new file, 9 tests covering the image-extension hint). 301 → 312 tests pass.
+- No API-contract / Foundry-compat change.
+
+
 ## [0.13.0] — 2026-05-21
 
 ### Added

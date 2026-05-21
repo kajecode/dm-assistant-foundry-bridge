@@ -56,6 +56,30 @@ export interface ObjectItemIdentity {
   fallbackImg?: string;
 }
 
+/** Image extensions Foundry's file-path validator (and dnd5e's
+ *  Item schema) accept on the `img` field. Lowercased for comparison. */
+const _IMG_EXTENSIONS: ReadonlyArray<string> = [
+  ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif",
+];
+
+/** Foundry's `img` field validator parses the extension off the URL
+ *  path. dm-a's image endpoint is `/api/object-generate/image/<slug>`
+ *  with no extension — strict validators (Foundry v14 + dnd5e 5.3+)
+ *  reject it. Append a `#.png` fragment when no extension is present:
+ *  the fragment is browser-only (never sent in HTTP) so dm-a's route
+ *  is unaffected, but Foundry's validator sees a `.png` suffix and
+ *  passes the URL through. */
+function withImageExtensionHint(url: string): string {
+  // Strip any existing fragment / query to test the path component
+  // alone, then look for a known image extension at the tail.
+  const pathOnly = url.split("#")[0]!.split("?")[0]!;
+  const lower    = pathOnly.toLowerCase();
+  for (const ext of _IMG_EXTENSIONS) {
+    if (lower.endsWith(ext)) return url;          // already valid
+  }
+  return `${url}#.png`;
+}
+
 /**
  * Pure transform — no Foundry globals, no I/O. Produces the
  * persist-ready `DnD5eItemData` for a dm-a object payload.
@@ -65,9 +89,10 @@ export function buildObjectItemData(
   baseUrl:  string,
   identity: ObjectItemIdentity,
 ): DnD5eItemData {
-  const img = obj.image_url
+  const rawImg = obj.image_url
     ? joinApiPath(baseUrl, obj.image_url)
     : identity.fallbackImg;
+  const img = rawImg ? withImageExtensionHint(rawImg) : rawImg;
 
   return {
     // The authored object's real campaign name is authoritative —

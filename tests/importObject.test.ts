@@ -142,8 +142,10 @@ describe("importObject (#504)", () => {
       })), { status: 200 }),
     ));
     await importObject(OPTS);
+    // v0.13.1: `#.png` fragment appended because dm-a's image route
+    // is extensionless and Foundry v14 + dnd5e 5.3 reject otherwise.
     expect((itemsCreated[0]! as { img?: string }).img).toBe(
-      "https://dm.example/api/object-generate/image/thorncall-blade?campaign_id=c",
+      "https://dm.example/api/object-generate/image/thorncall-blade?campaign_id=c#.png",
     );
   });
 

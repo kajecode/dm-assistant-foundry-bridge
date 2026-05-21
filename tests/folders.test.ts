@@ -23,10 +23,16 @@ interface FakeFolder {
   id:      string;
   name:    string;
   type:    string;
-  /** Parent folder ID, or `null` for a root-level folder. Matches
-   *  the production code's `parentIdOf()` read path (the production
-   *  helper handles both this and the `parent` nested shape). */
-  folder?: string | null;
+  /** Parent reference. Production `parentIdOf` accepts:
+   *  - bare string ID (what `Folder.create({ folder: rootId })` stores)
+   *  - resolved Folder document object `{ id, … }` (Foundry runtime)
+   *  - `null` for actual roots.
+   *
+   *  The regression tests for v0.13.0 → v0.13.1 (parent-object shape)
+   *  exercise the object branch directly. */
+  folder?: string | { id: string } | null;
+  /** Alternative legacy accessor some Foundry contexts exposed. */
+  parent?: string | { id: string } | null;
 }
 
 let fakeRegistry: FakeFolder[];
@@ -329,5 +335,52 @@ describe("resolveObjectSubFolderId", () => {
     const id = await resolveObjectSubFolderId("Artifacts", "weapon");
     const leaf = fakeRegistry.find((f) => f.id === id);
     expect(leaf?.name).toBe("Artifacts");
+  });
+
+  // Regression — v0.13.0 shipped with `parentIdOf` only handling the
+  // *raw* string shape of `Folder#folder`. Foundry v12+ runtime
+  // instances resolve `folder` through a getter to the parent Folder
+  // *document object* (an `{ id, name, type }`-ish shape). The old
+  // code read that as `null`, missed the lookup, and minted a fresh
+  // sub-folder on every import — observed in production as
+  // `<prefix> — Items` accumulating multiple "Weapons" leaves.
+  it("re-uses an existing leaf when Foundry returns parent as a resolved Folder object (#35 regression)", async () => {
+    // Seed the registry with a root + a leaf whose `folder` is the
+    // resolved document object (matches the runtime shape, not the
+    // raw string the mock used elsewhere).
+    fakeRegistry.push(
+      { id: "root-1", name: "DM Assistant — Items", type: "Item", folder: null },
+      {
+        id:     "leaf-1",
+        name:   "Weapons",
+        type:   "Item",
+        folder: { id: "root-1" },                       // ← runtime-resolved Folder doc
+      },
+    );
+    nextId = 2;
+
+    const id = await resolveObjectSubFolderId("Mundane Weapons");
+
+    // Must reuse the pre-existing leaf — NOT mint a duplicate.
+    expect(id).toBe("leaf-1");
+    const weapons = fakeRegistry.filter((f) => f.name === "Weapons" && f.type === "Item");
+    expect(weapons).toHaveLength(1);
+  });
+
+  it("re-uses an existing leaf when Foundry exposes parent via `parent` (legacy shape)", async () => {
+    fakeRegistry.push(
+      { id: "root-9", name: "DM Assistant — Items", type: "Item", folder: null },
+      {
+        id:     "leaf-9",
+        name:   "Potions",
+        type:   "Item",
+        parent: { id: "root-9" },     // ← alternative legacy accessor
+      },
+    );
+    nextId = 10;
+
+    const id = await resolveObjectSubFolderId("Potions");
+    expect(id).toBe("leaf-9");
+    expect(fakeRegistry.filter((f) => f.name === "Potions")).toHaveLength(1);
   });
 });

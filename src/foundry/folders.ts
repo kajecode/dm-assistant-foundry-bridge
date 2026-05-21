@@ -49,11 +49,16 @@ interface FoundryFolderLike {
   id:     string;
   name:   string;
   type:   string;
-  /** Parent folder ID, or `null` for a root-level folder. Foundry
-   *  may expose this as `folder` (DataField name) or as a nested
-   *  `parent` accessor — read both for portability. */
-  folder?: string | null;
-  parent?: { id?: string } | string | null;
+  /** Parent reference. Shapes seen in the wild:
+   *
+   *   - Foundry v12+ runtime instance: `folder` resolves through a
+   *     getter to the parent `Folder` document object (or `null`).
+   *   - Raw / serialised source data: a string ID (or `null`).
+   *   - Some legacy contexts exposed it as `parent` instead.
+   *
+   *  `parentIdOf` below normalises all three. */
+  folder?: string | { id?: string } | null;
+  parent?: string | { id?: string } | null;
 }
 
 interface FoundryFolderClass {
@@ -70,13 +75,24 @@ declare const game: {
   };
 };
 
-/** Read the parent ID off either of the two shapes Foundry's
- *  Folder document exposes. Returns `null` for root-level folders. */
+/** Read the parent ID off whichever shape Foundry's Folder document
+ *  exposes. Foundry v12+ runtime instances return the *resolved
+ *  Folder document* through the `folder` getter (an object with an
+ *  `id`), not the bare string the source data stores — the v0.13.0
+ *  helper was missing that branch and treated every runtime folder
+ *  as a root-level one, which let `findOrCreateFolder` duplicate
+ *  sub-folders on every import. Returns `null` for actual roots. */
 function parentIdOf(f: FoundryFolderLike): string | null {
-  if (typeof f.folder === "string") return f.folder;
-  if (f.folder === null) return null;
-  if (typeof f.parent === "string") return f.parent;
-  if (f.parent && typeof f.parent === "object" && f.parent.id) return f.parent.id;
+  const fld = f.folder;
+  if (typeof fld === "string") return fld;
+  if (fld && typeof fld === "object" && typeof (fld as { id?: unknown }).id === "string") {
+    return (fld as { id: string }).id;
+  }
+  const par = f.parent;
+  if (typeof par === "string") return par;
+  if (par && typeof par === "object" && typeof (par as { id?: unknown }).id === "string") {
+    return (par as { id: string }).id;
+  }
   return null;
 }
 
