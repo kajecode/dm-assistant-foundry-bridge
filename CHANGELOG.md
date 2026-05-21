@@ -15,6 +15,24 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.13.0] — 2026-05-21
+
+### Added
+
+- **Items now route into taxonomy-driven sub-folders** under `<prefix> — Items` (#35). Surfaced during the v0.12.0 smoke: every imported Object was landing in a single flat list. The bridge now picks the leaf sub-folder from the operator-authored `front_matter.type` (the dm-a Object Taxonomy leaf, e.g. `Mundane Weapons` → `Weapons/`), falling back to the dnd5e item-type bucket on the payload (`weapon` / `equipment` / `consumable` / `tool` / `loot`), with a `Misc/` leaf as the final fallback so unknown / empty inputs still land somewhere visible. Mundane and Magic variants of the same broad category fold into one folder — a DM scanning the library wants all weapons together, magic or otherwise.
+  - Both `Item.create` call sites pick up the routing: the standalone Object-Library importer (`src/import/importObject.ts`) and the compendium-resolver's matched-item copy (`src/foundry/compendiumResolve.ts`, the `#32` path). The compendium copy keys off the matched dnd5e doc's `type` field (`spell` → `Spells/`, `feat` → `Features/`, etc.).
+  - Sub-folder identity matches on `(name, type, parent)` so a top-level "Weapons" folder created by hand or by another module never collides with the bridge's nested `<prefix> — Items/Weapons`.
+  - Drift handled: re-importing an Object whose `type:` changed carries the new `folder` through `existing.update(...)`, moving the world Item to the right leaf rather than stranding it in its prior folder.
+  - Sub-folders are lazily created — operators who never import a given category never see an empty folder.
+
+### Internal
+
+- `findOrCreateFolder(name, type, parent?)` extended with an optional `parent` argument; existing callers (Actor / JournalEntry folders) are unaffected (default `parent: null` matches the prior root-level behaviour).
+- +14 unit tests in `tests/folders.test.ts` covering folder creation, idempotent reuse, parent-aware match isolation, taxonomy / dnd5e-bucket precedence, friendly aliases (`Spells` / `Abilities`), case insensitivity, and the `Misc` fallback. 287 → 301 tests pass; tsc + Vite build unchanged.
+
+**No API-contract change** — still `min-api-contract-version: "0.7.0"`. **No Foundry compatibility change** — still verified on v13 + v14.
+
+
 ## [0.12.0] — 2026-05-20
 
 ### Compatibility
