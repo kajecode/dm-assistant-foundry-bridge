@@ -35,7 +35,9 @@
  * `resolved_from` flag + `flags.core.sourceId` record provenance.
  *
  * The matched compendium item is also copied (idempotently) into a
- * world `<prefix> — Items` folder so the GM has a browsable library.
+ * taxonomy-routed sub-folder under `<prefix> — Items` (#35) so the
+ * GM has a browsable library grouped by item kind (Weapons, Spells,
+ * Potions, etc.).
  * That copy is best-effort: a failure logs + is swallowed, never
  * blocking the actor import.
  *
@@ -45,7 +47,7 @@
 
 import { MODULE_ID, SETTING } from "../settings/keys.js";
 import { getSetting } from "../settings/register.js";
-import { resolveItemsFolderId } from "./folders.js";
+import { resolveObjectSubFolderId } from "./folders.js";
 import {
   ITEM_SOURCE_MARKER,
   type DnD5eItemData,
@@ -149,16 +151,28 @@ export async function resolveItemsAgainstCompendiums(
     !!objCtx && stubs.some((s) => !!s.flags[MODULE_ID].object_slug);
   if (packs.length === 0 && !anyExplicit && !anyObjectLinked) return stubs;
 
-  let itemsFolderId: string | null = null;
-  const ensureFolder = async (): Promise<string | null> => {
-    if (itemsFolderId !== null) return itemsFolderId;
+  // Per-item folder resolution: each compendium-resolved doc is
+  // routed by its dnd5e `type` field (weapon → Weapons, spell →
+  // Spells, etc., #35). Cached per type so a batch of weapons only
+  // hits the find-or-create path once. A negative-cache entry (empty
+  // string) suppresses retry for a known-failed leaf.
+  const folderCache = new Map<string, string>();
+  const folderForType = async (itemType: string | undefined): Promise<string | null> => {
+    const key = (itemType ?? "").trim().toLowerCase();
+    if (folderCache.has(key)) return folderCache.get(key) || null;
     try {
-      itemsFolderId = await resolveItemsFolderId();
+      const id = await resolveObjectSubFolderId(undefined, itemType);
+      folderCache.set(key, id);
+      return id;
     } catch (e) {
-      log.warn("compendium-resolve: Items folder create failed; skipping library copy", e);
-      itemsFolderId = "";    // sentinel: tried + failed, don't retry
+      log.warn(
+        `compendium-resolve: Items sub-folder create failed for type "${itemType ?? "(none)"}"; ` +
+        "skipping library copy",
+        e,
+      );
+      folderCache.set(key, "");    // sentinel: tried + failed, don't retry
+      return null;
     }
-    return itemsFolderId || null;
   };
 
   const out: DnD5eItemData[] = [];
@@ -171,7 +185,8 @@ export async function resolveItemsAgainstCompendiums(
         // items have no compendium document to browse, so they
         // carry no `libraryCopy`.
         if (resolved.libraryCopy) {
-          const folderId = await ensureFolder();
+          const docType = (resolved.libraryCopy.raw as { type?: string }).type;
+          const folderId = await folderForType(docType);
           if (folderId) {
             await copyToItemsFolder(
               resolved.libraryCopy.raw,

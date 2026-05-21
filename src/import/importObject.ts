@@ -16,7 +16,10 @@
  *      (`translators/dnd5e/objectItem.ts`) so it is byte-identical to
  *      the embedded-resolution path.
  *   3. Add the world-document identity flags (`campaign_id`, `kind:
- *      "object-item"`) + resolve the `<prefix> — Items` folder.
+ *      "object-item"`) + resolve the taxonomy-driven sub-folder under
+ *      `<prefix> — Items` (#35 — keyed off the object's
+ *      `front_matter.type` value, falling back to the dnd5e
+ *      `item_type` bucket).
  *   4. Create-or-update the world Item (drift policy: dm-assistant
  *      wins; idempotent on `{slug, campaign_id, kind}`).
  *
@@ -38,7 +41,7 @@ import {
   type ObjectItemImportData,
   type PersistResult,
 } from "../foundry/documents.js";
-import { resolveItemsFolderId } from "../foundry/folders.js";
+import { resolveObjectSubFolderId } from "../foundry/folders.js";
 import { MODULE_ID } from "../settings/keys.js";
 import { log } from "../lib/log.js";
 
@@ -73,10 +76,18 @@ export async function persistObjectWorldItem(
     originName: payload.name,
   });
 
-  // Resolve the world Items folder (idempotent find-or-create) and
-  // stamp the world-document identity flags so re-imports update in
-  // place rather than duplicating.
-  const folder = await resolveItemsFolderId();
+  // Resolve the taxonomy-driven sub-folder under `<prefix> — Items`
+  // (#35). Prefer the operator-authored `front_matter.type` value
+  // (rich Object Taxonomy leaf, e.g. "Mundane Weapons"); fall back to
+  // the dnd5e item-type bucket on the payload (`weapon` / `equipment`
+  // / `consumable` / `tool` / `loot`); fall back to a `Misc` leaf.
+  // Re-imports honour `existing.update({ folder })` so a drifted
+  // `type:` MOVES the world Item to the new leaf rather than
+  // stranding it in its prior folder.
+  const fmType = typeof payload.front_matter?.type === "string"
+    ? payload.front_matter.type
+    : undefined;
+  const folder = await resolveObjectSubFolderId(fmType, payload.item_type);
   const item: ObjectItemImportData = {
     ...base,
     folder,

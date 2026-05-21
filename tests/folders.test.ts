@@ -8,13 +8,25 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findOrCreateFolder, folderNameFor, resolveActorFolderId, resolveDmNotesFolderId } from "../src/foundry/folders.js";
+import {
+  findOrCreateFolder,
+  folderNameFor,
+  resolveActorFolderId,
+  resolveDmNotesFolderId,
+  resolveObjectSubFolderId,
+  objectTypeToFolderName,
+  MISC_FOLDER_NAME,
+} from "../src/foundry/folders.js";
 import { SETTING } from "../src/settings/keys.js";
 
 interface FakeFolder {
-  id:   string;
-  name: string;
-  type: string;
+  id:      string;
+  name:    string;
+  type:    string;
+  /** Parent folder ID, or `null` for a root-level folder. Matches
+   *  the production code's `parentIdOf()` read path (the production
+   *  helper handles both this and the `parent` nested shape). */
+  folder?: string | null;
 }
 
 let fakeRegistry: FakeFolder[];
@@ -42,12 +54,15 @@ beforeEach(() => {
 
   // Folder.create: append to the in-memory registry + assign a
   // monotonically-increasing id mimicking Foundry's randomID().
+  // The `folder` (parent ID) arg is captured so nested-folder tests
+  // can assert on the folder hierarchy.
   vi.stubGlobal("Folder", {
-    create: vi.fn(async (data: { name: string; type: string }) => {
-      const created = {
-        id:   `folder-${nextId++}`,
-        name: data.name,
-        type: data.type,
+    create: vi.fn(async (data: { name: string; type: string; folder?: string | null }) => {
+      const created: FakeFolder = {
+        id:     `folder-${nextId++}`,
+        name:   data.name,
+        type:   data.type,
+        folder: data.folder ?? null,
       };
       fakeRegistry.push(created);
       return created;
@@ -167,5 +182,152 @@ describe("resolveActorFolderId + resolveDmNotesFolderId", () => {
     expect(first).toBe(second);
     expect(second).toBe(third);
     expect(fakeRegistry).toHaveLength(1);
+  });
+});
+
+
+// ─── #35 — Item sub-folder routing ─────────────────────────────────────────
+
+describe("objectTypeToFolderName", () => {
+  it("maps Object Taxonomy leaves to merged folder names", () => {
+    // Mundane + Magic Weapons fold into a single Weapons folder —
+    // a DM scanning their library wants all weapons together.
+    expect(objectTypeToFolderName("Mundane Weapons")).toBe("Weapons");
+    expect(objectTypeToFolderName("Magic Weapons")).toBe("Weapons");
+    expect(objectTypeToFolderName("Mundane Armor & Shields")).toBe("Armor & Shields");
+    expect(objectTypeToFolderName("Magic Armor & Shields")).toBe("Armor & Shields");
+  });
+
+  it("maps each canonical Object Taxonomy leaf to its labeled folder", () => {
+    // Spot-check the full vocabulary lands somewhere named, not Misc.
+    const leaves = [
+      "Tools & Kits", "Adventuring Gear", "Reagents", "Raw Materials",
+      "Commodities", "Potions", "Rings", "Scrolls / Spells",
+      "Wondrous Items", "Wands / Staves / Rods", "Artifacts",
+    ];
+    for (const leaf of leaves) {
+      const folder = objectTypeToFolderName(leaf);
+      expect(folder).not.toBe(MISC_FOLDER_NAME);
+      expect(folder.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("falls back to the dnd5e item-type bucket when front-matter is empty", () => {
+    expect(objectTypeToFolderName(undefined, "weapon")).toBe("Weapons");
+    expect(objectTypeToFolderName(undefined, "consumable")).toBe("Consumables");
+    expect(objectTypeToFolderName(undefined, "tool")).toBe("Tools & Kits");
+    expect(objectTypeToFolderName(undefined, "equipment")).toBe("Adventuring Gear");
+    expect(objectTypeToFolderName(undefined, "loot")).toBe("Misc");
+  });
+
+  it("prefers front-matter taxonomy over the dnd5e item-type bucket", () => {
+    // A handcrafted Magic Weapon front-matter wins over the bridge's
+    // best-effort `item_type: weapon` derivation.
+    expect(objectTypeToFolderName("Magic Weapons", "weapon")).toBe("Weapons");
+    expect(objectTypeToFolderName("Artifacts", "loot")).toBe("Artifacts");
+  });
+
+  it("maps the compendium-resolver path: dnd5e doc `type` field", () => {
+    // Compendium-resolved items don't carry dm-a front-matter; the
+    // resolver passes the raw doc's `type` instead.
+    expect(objectTypeToFolderName(undefined, "spell")).toBe("Spells");
+    expect(objectTypeToFolderName(undefined, "feat")).toBe("Features");
+    expect(objectTypeToFolderName(undefined, "class")).toBe("Class Features");
+    expect(objectTypeToFolderName(undefined, "background")).toBe("Backgrounds");
+    expect(objectTypeToFolderName(undefined, "container")).toBe("Containers");
+  });
+
+  it("is case- and whitespace-insensitive on inputs", () => {
+    expect(objectTypeToFolderName("  MUNDANE Weapons  ")).toBe("Weapons");
+    expect(objectTypeToFolderName("magic armor & shields")).toBe("Armor & Shields");
+    expect(objectTypeToFolderName(undefined, " SPELL ")).toBe("Spells");
+  });
+
+  it("accepts friendly aliases the operator might author", () => {
+    // The ticket discussion noted "Features (or Abilities)" — accept both.
+    expect(objectTypeToFolderName("Features")).toBe("Features");
+    expect(objectTypeToFolderName("Abilities")).toBe("Features");
+    expect(objectTypeToFolderName("Spells")).toBe("Spells");
+  });
+
+  it("falls through to Misc for unknown / empty inputs", () => {
+    expect(objectTypeToFolderName(undefined, undefined)).toBe(MISC_FOLDER_NAME);
+    expect(objectTypeToFolderName("")).toBe(MISC_FOLDER_NAME);
+    expect(objectTypeToFolderName("Some Homebrew Category That Isn't Real")).toBe(MISC_FOLDER_NAME);
+    expect(objectTypeToFolderName(undefined, "wholly-made-up-type")).toBe(MISC_FOLDER_NAME);
+  });
+});
+
+describe("resolveObjectSubFolderId", () => {
+  it("creates the Items root then the leaf sub-folder on first call", async () => {
+    const id = await resolveObjectSubFolderId("Mundane Weapons");
+    expect(fakeRegistry).toHaveLength(2);
+
+    const root = fakeRegistry.find((f) => f.name === "DM Assistant — Items");
+    const leaf = fakeRegistry.find((f) => f.name === "Weapons");
+    expect(root).toBeDefined();
+    expect(leaf).toBeDefined();
+    expect(root?.type).toBe("Item");
+    expect(leaf?.type).toBe("Item");
+    expect(leaf?.folder).toBe(root?.id);                 // nested
+    expect(id).toBe(leaf?.id);
+  });
+
+  it("re-uses the same leaf across calls (idempotent)", async () => {
+    const first  = await resolveObjectSubFolderId("Mundane Weapons");
+    const second = await resolveObjectSubFolderId("Magic Weapons");   // folds → same leaf
+    expect(first).toBe(second);
+    expect(fakeRegistry.filter((f) => f.name === "Weapons")).toHaveLength(1);
+  });
+
+  it("creates separate leaves under the same root for distinct categories", async () => {
+    const weaponsId = await resolveObjectSubFolderId("Mundane Weapons");
+    const ringsId   = await resolveObjectSubFolderId("Rings");
+    const potionsId = await resolveObjectSubFolderId("Potions");
+
+    expect(weaponsId).not.toBe(ringsId);
+    expect(ringsId).not.toBe(potionsId);
+
+    const rootId = fakeRegistry.find((f) => f.name === "DM Assistant — Items")?.id;
+    const leaves = fakeRegistry.filter((f) => f.folder === rootId);
+    expect(leaves.map((f) => f.name).sort()).toEqual(["Potions", "Rings", "Weapons"]);
+    // One root + three leaves = four total.
+    expect(fakeRegistry).toHaveLength(4);
+  });
+
+  it("routes unknown / empty inputs to the Misc leaf under the Items root", async () => {
+    const id = await resolveObjectSubFolderId(undefined);
+    const leaf = fakeRegistry.find((f) => f.id === id);
+    expect(leaf?.name).toBe("Misc");
+
+    const root = fakeRegistry.find((f) => f.name === "DM Assistant — Items");
+    expect(leaf?.folder).toBe(root?.id);
+  });
+
+  it("does not collide a sub-folder with a top-level folder of the same name", async () => {
+    // Pre-create a root-level "Weapons" folder (hand-made, no parent).
+    await findOrCreateFolder("Weapons", "Item");
+    expect(fakeRegistry).toHaveLength(1);
+
+    // The bridge's sub-folder routing must create a SEPARATE Weapons
+    // folder nested under `<prefix> — Items`, not collapse onto the
+    // hand-made one.
+    const id = await resolveObjectSubFolderId("Mundane Weapons");
+    expect(fakeRegistry).toHaveLength(3);   // root-Weapons + Items + Items/Weapons
+
+    const itemsRoot = fakeRegistry.find((f) => f.name === "DM Assistant — Items");
+    const nestedWeapons = fakeRegistry.find(
+      (f) => f.name === "Weapons" && f.folder === itemsRoot?.id,
+    );
+    expect(nestedWeapons).toBeDefined();
+    expect(nestedWeapons?.id).toBe(id);
+  });
+
+  it("uses front_matter.type when both hints are present", async () => {
+    // item_type=weapon would map to Weapons; front_matter="Artifacts"
+    // is richer and should win.
+    const id = await resolveObjectSubFolderId("Artifacts", "weapon");
+    const leaf = fakeRegistry.find((f) => f.id === id);
+    expect(leaf?.name).toBe("Artifacts");
   });
 });
