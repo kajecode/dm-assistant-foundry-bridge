@@ -15,6 +15,26 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.14.0] — 2026-05-21
+
+### Added
+
+- **Realign Item folders — bulk migration command** (#36). New `realignItemFolders()` in `src/migrations/realignItemFolders.ts`, exposed under `game.modules.get("dm-assistant-bridge").api`. Two real-world problems handled in one pass:
+  - **v0.12 → v0.13 migration tedium:** moves every bridge-flagged world `Item` into the correct taxonomy sub-folder under `<prefix> — Items` — no more per-item re-importing.
+  - **v0.13.0 duplicate-folder fallout:** scans sub-folders nested directly under the Items root, collapses each taxonomy leaf to a single canonical folder, deletes the empty duplicates. Non-empty duplicates are left in place (merging contents would be lossy).
+  - Identity-filtered on `flags["dm-assistant-bridge"].source === "dm-assistant"`. Hand-authored Items and Items from other modules are NEVER touched.
+  - **Folder derivation:** by default re-fetches each Item's source object from dm-a (`/foundry/object/{slug}`) to pick up the richer `front_matter.type` value; any failure (offline / 404 / timeout / missing `object_slug`) falls back to the Item's local dnd5e `type` field. `refetch: false` skips the re-fetch entirely.
+  - **Batch writes:** one `Item.updateDocuments` call regardless of how many Items move, then one `Folder.deleteDocuments` call for the cleanup — minimal DB churn.
+  - **Idempotent + dry-run:** re-running on an already-aligned library is a no-op. `{ dryRun: true }` logs the full plan to F12 without writing.
+  - **Sample macro:** `docs/macros/realign-item-folders.json` — operators import it via Foundry's macro directory and run with one click. `DRY_RUN` / `REFETCH` flags exposed at the top of the macro for easy tweaking.
+
+### Internal
+
+- +16 unit tests in `tests/realignItemFolders.test.ts` covering identity filtering, parent-shape normalisation, the move plan, batched updates, empty-folder cleanup, the "non-empty duplicates are preserved" safety guard, idempotency, dry-run, local-type-fallback routing, "no taxonomy hint" skip, the "don't touch folders outside the Items root" guard, and the v0.13.0 move + cleanup combo. 312 → 328 tests pass.
+- Bundle: +~2 KB gz (the migration module is tiny — pure orchestration, no new deps).
+- **No API-contract / Foundry-compat change** — still `min-api-contract-version: 0.7.0`, still verified on Foundry v13 + v14.
+
+
 ## [0.13.1] — 2026-05-21
 
 Patch for two issues surfaced during the v0.13.0 smoke against

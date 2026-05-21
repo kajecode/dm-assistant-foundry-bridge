@@ -24,6 +24,7 @@ import {
   SCOPE_JOURNAL,
   type PickerScope,
 } from "./ui/importPicker.js";
+import { realignItemFolders } from "./migrations/realignItemFolders.js";
 import { explainError } from "./lib/errorHints.js";
 import { log } from "./lib/log.js";
 
@@ -267,7 +268,7 @@ Hooks.on("renderJournalDirectory", (_app: unknown, html: unknown) => {
 Hooks.once("ready", () => {
   const mod = game.modules.get(MODULE_ID) as { api?: Record<string, unknown> } | undefined;
   if (mod) {
-    mod.api = { openImportPicker, runProbe };
+    mod.api = { openImportPicker, runProbe, realignItemFolders };
     log.info("module API ready: game.modules.get('" + MODULE_ID + "').api");
   }
 });
