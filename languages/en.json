@@ -13,10 +13,6 @@
         "name": "Campaign ID",
         "hint": "The dm-assistant campaign to pull from. Picked from a dropdown sourced from your server when reachable; otherwise falls back to free text."
       },
-      "useCampaignCodex": {
-        "name": "Use Campaign Codex when available",
-        "hint": "When checked and Campaign Codex is installed, route imports through CC's sheet types. Uncheck to always use native Foundry documents."
-      },
       "folderPrefix": {
         "name": "Import folder prefix",
         "hint": "Prefix for the auto-created Foundry folders that group imported content by kind. Example: 'DM Assistant' produces 'DM Assistant — NPCs', 'DM Assistant — Creatures', 'DM Assistant — Shops', etc. Empty falls back to 'DM Assistant'."
