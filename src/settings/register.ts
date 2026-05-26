@@ -63,14 +63,19 @@ export function registerSettings(onConnChange: OnConnectionSettingChange): void 
     onChange: reprobe,
   });
 
-  game.settings.register(MODULE_ID, SETTING.useCampaignCodex, {
-    name:    "DM-ASSISTANT-BRIDGE.settings.useCampaignCodex.name",
-    hint:    "DM-ASSISTANT-BRIDGE.settings.useCampaignCodex.hint",
-    scope:   "world",
-    config:  true,
-    type:    Boolean,
-    default: true,
-  });
+  // `useCampaignCodex` setting removed 2026-05-26 (#13 outcome).
+  // The setting was registered + visible in the operator's Module
+  // Settings panel but never read by any code path in the bridge.
+  // The bridge has no CC integration; operators who want CC sheets
+  // on imported Journals (Shop / Location / Faction / Lore) run the
+  // macro shipped in #37 which calls `convertJournalToCCSheet` on
+  // selection. NPCs (Actors) have no CC path — CC's API is
+  // Journal-only.
+  //
+  // Pre-v0.15.x worlds may have the persisted setting value still
+  // in their world database. Foundry handles unregistered settings
+  // gracefully (they stay in the DB but don't show in the UI),
+  // so no migration is needed.
 
   // Single folder prefix replaces the pre-v0.3.1 actorFolder +
   // journalFolder settings. The bridge auto-creates per-kind

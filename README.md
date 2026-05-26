@@ -1,24 +1,28 @@
 # dm-assistant-foundry-bridge
 
-A Foundry VTT module that imports content from a running [dm-assistant](https://github.com/kajecode/dm-assistant) instance into your Foundry world — NPCs as Actors, shops and locations as Journal Entries, with first-class support for the [Campaign Codex](https://github.com/xthesaintx/cc13) module when installed.
+A Foundry VTT module that imports content from a running [dm-assistant](https://github.com/kajecode/dm-assistant) instance into your Foundry world — NPCs and Creatures as Actors; Shops, Locations, Factions, and Lore as Journal Entries; Objects as Items. Optional one-click [Campaign Codex](https://github.com/xthesaintx/cc13) conversion for the Journal-kind imports via a bundled macro (see [Optional: Campaign Codex](#optional-campaign-codex)).
 
 **Status:** pre-release. The dm-assistant side of the integration is still being built; expect breaking changes until the API contract hits v1.0.
 
 ## What it does
 
-- **Import NPCs** generated in dm-assistant as Foundry Actors (NPC type for NPCs / Creatures; Character type for PCs). Portrait survives the jump; biography lands in the actor sheet.
-- **Import shops** as Foundry Journal Entries with inventory and proprietor pages. If Campaign Codex is installed, the journal is converted to a CC `shop` sheet.
-- **Import locations** as Journal Entries linked to matching Scenes (when a scene with the same name exists). CC `location` sheet when CC is installed.
+- **Import NPCs** generated in dm-assistant as Foundry Actors (NPC type for NPCs / Creatures; Character type for PCs). Portrait survives the jump; biography lands in the actor sheet. dnd5e stat-block translator produces working initiative, attacks, saves.
+- **Import shops, locations, factions, and lore** as Foundry Journal Entries. Locations link to matching Scenes when a scene with the same name exists.
+- **Import objects** (homebrew items from dm-assistant's Object Library) as Foundry Items. Resolves against installed compendiums for SRD / DDB gear; falls back to the homebrew payload for novel items.
 - **Drift policy: dm-assistant wins.** Re-importing an entity overwrites the Foundry-side content. Direct edits in Foundry are not preserved — the system of record is dm-assistant. (See [the integration plan](https://github.com/kajecode/dm-assistant/blob/develop/docs/plans/foundry-integration.md) for rationale.)
-- **Future:** stat-block translation per game system (D&D 5e first, then Pathfinder 2e), faction imports, player handout sync.
+- **Demand-gated future work:** PF2e stat-block translator ([dm-assistant#582](https://github.com/kajecode/dm-assistant/issues/582)); homebrew object mechanics sidecar ([dm-assistant#581](https://github.com/kajecode/dm-assistant/issues/581)); player-handout sync (S14); chat-log pull (S15).
 
 ## Requirements
 
 - **Foundry VTT v13+** (target; v14 support evaluated once it ships). Older Foundry versions are not supported.
 - **A reachable dm-assistant instance** with the `/foundry/*` API endpoints enabled. The bridge talks to dm-assistant over HTTP; running both on the same host is the common case but they can be separated.
-- **Optional: Campaign Codex** ([`xthesaintx/cc13`](https://github.com/xthesaintx/cc13)). When installed, the bridge will eventually use CC's API for richer sheet types; when absent, the bridge falls back to native Foundry actors / journals.
+### Optional: Campaign Codex
 
-> **v1 CC gap (NPC import).** The v1 NPC import flow creates plain Foundry actors only. CC's documented API (`convertJournalToCCSheet`) is journal-side; no stable actor-side path exists today. The "Use Campaign Codex when available" setting is a no-op for NPCs in v1 — it'll be honoured once a future SPIKE settles on the actor-to-CC-sheet mechanism. Shop / Location imports (S6 / S7) will use CC paths from the start since those map cleanly onto CC's journal-based sheet types.
+[Campaign Codex (`xthesaintx/cc13`)](https://github.com/xthesaintx/cc13) is supported via a **one-click conversion macro** ([#37](https://github.com/kajecode/dm-assistant-foundry-bridge/issues/37)) rather than direct bridge-side integration. After importing a Shop / Location / Faction / Lore Journal, select it in the sidebar and run the macro — it dispatches the Journal to `campaignCodexAPI.convertJournalToCCSheet(uuid, type, ...)` based on the Journal's `dm-assistant-bridge.kind` flag.
+
+**NPCs (Actors) don't have a CC path.** CC's public API operates only on Journal Entries; there's no documented way to wrap an Actor in a CC sheet. NPCs land as plain Foundry actors regardless of whether CC is installed.
+
+The bridge previously carried a `useCampaignCodex` setting + an unimplemented v1-CC-gap note for NPCs. Both were removed in v0.15.x ([bridge#13](https://github.com/kajecode/dm-assistant-foundry-bridge/issues/13) outcome) because no CC integration ever shipped in the bridge code path and the setting was a no-op. See the [Foundry-integration plans doc](https://github.com/kajecode/dm-assistant/blob/develop/docs/plans/foundry-integration.md) for the full decision record.
 
 ## Installation
 
@@ -43,7 +47,6 @@ After enabling the module, open **Game Settings → Configure Settings → Modul
 | **dm-assistant base URL** | The dm-assistant HTTP endpoint. Use `http://localhost:5000` when running on the same Pi as Foundry. | `http://localhost:5000` |
 | **dm-assistant API key** | Optional; required if your dm-assistant instance is exposed beyond localhost. Set the corresponding key in the dm-assistant settings overlay (`PUT /settings/foundry`). | empty |
 | **Campaign ID** | The dm-assistant campaign to pull from. Visible in the dm-assistant sidebar. | (none — must be set) |
-| **Use Campaign Codex when available** | When checked + CC is installed, route imports through CC's sheet types. Uncheck to always use native Foundry documents. | checked |
 | **Import folder prefix** | Prefix for the auto-created per-kind folders that group imports in the Foundry sidebar (see below). | `DM Assistant` |
 
 A **Test Connection** button next to the base URL pings `/health` to verify reachability before you try an actual import.
@@ -76,9 +79,9 @@ Once configured, the module adds:
 
 The bridge **pulls** from dm-assistant rather than dm-assistant pushing into Foundry. The integration runs as a Foundry-side module because:
 
-- Campaign Codex's API is only callable from inside the Foundry process — `campaignCodexAPI.convertJournalToCCSheet`, `openTOCSheet`, etc. don't exist as HTTP endpoints.
 - Foundry's own document creation APIs are easier to reach from inside the module than from outside.
 - The DM-facing UI ("Import this NPC") fits Foundry's existing mental model better than asking the DM to context-switch back to dm-assistant.
+- Third-party APIs (e.g. Campaign Codex's `convertJournalToCCSheet`) are only callable from inside the Foundry process. The bridge doesn't call them today (see [Optional: Campaign Codex](#optional-campaign-codex)), but the macro path that does is shipped alongside the bridge.
 
 dm-assistant exposes a small JSON HTTP contract (`GET /foundry/<kind>/{slug}`); this module consumes it and writes the result into Foundry. dm-assistant makes **zero outbound network calls** to Foundry.
 
@@ -141,8 +144,7 @@ actually loads when `dist/` is the module dir.
 │   ├── api/                     # dm-assistant HTTP client + Pydantic-ish DTOs
 │   ├── translators/             # per-system actor / item / journal builders
 │   │   ├── dnd5e/
-│   │   └── pf2e/
-│   ├── cc/                      # Campaign Codex integration glue
+│   │   └── pf2e/                # demand-gated; dm-assistant#582
 │   ├── ui/                      # ImportPicker dialog, settings panel, status indicator
 │   └── lib/                     # shared utilities (slugify, hex-colour validator, etc.)
 ├── languages/                   # i18n
@@ -196,5 +198,5 @@ MIT. (Same as dm-assistant.)
 ## Related
 
 - [dm-assistant](https://github.com/kajecode/dm-assistant) — the upstream that this bridge imports from
-- [Campaign Codex](https://github.com/xthesaintx/cc13) — Foundry module providing richer sheets for NPCs / shops / locations
+- [Campaign Codex](https://github.com/xthesaintx/cc13) — Foundry module providing richer journal-based sheets. The bridge supports CC via the conversion macro shipped under [#37](https://github.com/kajecode/dm-assistant-foundry-bridge/issues/37); NPCs land as plain Foundry actors regardless.
 - [Foundry VTT](https://foundryvtt.com/) — the virtual tabletop this module plugs into

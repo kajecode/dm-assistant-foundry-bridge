@@ -12,7 +12,10 @@ export const SETTING = {
   baseUrl:          "baseUrl",
   apiKey:           "apiKey",
   campaignId:       "campaignId",
-  useCampaignCodex: "useCampaignCodex",
+  // `useCampaignCodex` removed 2026-05-26 (#13 outcome). The setting
+  // was registered but never read — the bridge has no CC integration
+  // code path. Operators who want CC sheets convert Journal-kind
+  // imports on demand via the macro shipped in #37.
   folderPrefix:     "folderPrefix",
   dataPathPrefix:   "dataPathPrefix",
   itemCompendiums:  "itemCompendiums",
