@@ -15,6 +15,21 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.15.1] — 2026-05-27
+
+### Fixed
+
+- **Picker dialog stayed frozen after a successful bulk import** (#44, PR #45). Operators reported that following a successful bulk import (confirm → progress → results all worked), the underlying picker DialogV2 stayed open with both **Cancel** and **Import** buttons greyed out — only the window X dismissed it. Root cause: Foundry v13's `DialogV2._onClickButton` auto-closes the dialog after its button callback resolves, but that auto-close doesn't fire cleanly when the callback's awaited work spawns sibling DialogV2 instances (the bulk flow opens three in sequence: confirm → progress → results). Fix: close the picker BEFORE kicking off the flow — the picker's job (returning the picks) is done by then, and the progress + results modals become the operator's anchor from there. No nested-DialogV2 lifetime overlap, so the auto-close path never has to fire for the picker.
+
+- **`Skip if already exists` toggle had no effect — every pick was re-imported** (#46, PR #47). Operators ticked the toggle, expected existing world docs to be skipped, and instead got overwrites across the board. Root cause: the bridge's flag set stores `kind` as a **discriminant** (`npc-actor`, `creature-actor`, `shop-journal`, `location-journal`, `faction-journal`, `lore-journal`, `object-item`) — never the bare entity kind. `runBulkImport.documentExists` was comparing `flag.kind === pick.kind` where `pick.kind` is e.g. `"npc"`, so the comparison never matched any bridge-stamped document → zero matches → zero skips. The pre-fix tests round-tripped the wrong shape on both sides (helper stubbed `kind: "npc"`, prod code looked for `kind === "npc"`), so they passed despite the bug. Fix: mirror the canonical drift-identity triple from `src/foundry/documents.ts::matchesSlug` — `slug` + `FlagKind` discriminant + `campaign_id`. Bonus: the `campaign_id` check brings cross-campaign isolation that was also missing — a same-slug doc imported from a different dm-a campaign is no longer treated as the same identity.
+
+### Internal
+
+- **+3 regression tests** in `tests/runBulkImport.test.ts`: all four Journal-kind discriminants (`shop/location/faction/lore`) skip correctly; same kind + slug across two different dm-a campaigns is NOT skipped (cross-campaign isolation); user-authored docs that share a slug but lack the dm-assistant flag set are NOT skipped (defence-in-depth). 358 → 361 tests pass.
+- Pre-existing skip-if-exists tests rewritten to use the real `FlagKind` discriminants in `withExisting()` (they previously masked the production bug by round-tripping the wrong shape on both sides).
+- **No API-contract / Foundry-compat change** — still `min-api-contract-version: 0.7.0`, still `minimum: 13, verified: 14, maximum: 14`. Both fixes are operator-visible behaviour bugs in v0.15.0's new bulk-import flow; no semver-breaking surface area touched.
+
+
 ## [0.15.0] — 2026-05-27
 
 ### Added
