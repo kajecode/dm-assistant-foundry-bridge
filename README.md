@@ -18,7 +18,9 @@ A Foundry VTT module that imports content from a running [dm-assistant](https://
 - **A reachable dm-assistant instance** with the `/foundry/*` API endpoints enabled. The bridge talks to dm-assistant over HTTP; running both on the same host is the common case but they can be separated.
 ### Optional: Campaign Codex
 
-[Campaign Codex (`xthesaintx/cc13`)](https://github.com/xthesaintx/cc13) is supported via a **one-click conversion macro** ([#37](https://github.com/kajecode/dm-assistant-foundry-bridge/issues/37)) rather than direct bridge-side integration. After importing a Shop / Location / Faction / Lore Journal, select it in the sidebar and run the macro — it dispatches the Journal to `campaignCodexAPI.convertJournalToCCSheet(uuid, type, ...)` based on the Journal's `dm-assistant-bridge.kind` flag.
+[Campaign Codex (`xthesaintx/cc13`)](https://github.com/xthesaintx/cc13) is supported via a **one-click conversion macro** ([#37](https://github.com/kajecode/dm-assistant-foundry-bridge/issues/37)) rather than direct bridge-side integration. After importing a Shop / Location / Faction Journal, select it in the sidebar (Ctrl/Shift-click to multi-select) and run the macro — it dispatches each Journal to `campaignCodexAPI.convertJournalToCCSheet(uuid, type, ...)` based on the Journal's `dm-assistant-bridge.kind` flag. **Lore stays a plain Foundry Journal** — CC has no equivalent sheet type, and CC sheets can cross-link to lore via `@UUID`.
+
+**To install the macro:** open Foundry's Macro Directory → **Import** → select [`docs/macros/cc-convert-selected-journals.json`](docs/macros/cc-convert-selected-journals.json) from the bridge repo (or your local clone). One-time per world.
 
 **NPCs (Actors) don't have a CC path.** CC's public API operates only on Journal Entries; there's no documented way to wrap an Actor in a CC sheet. NPCs land as plain Foundry actors regardless of whether CC is installed.
 
