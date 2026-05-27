@@ -247,13 +247,25 @@ describe("runBulkImport — cancellation", () => {
 
 
 describe("runBulkImport — skip-if-exists", () => {
+  // The builders stamp a `FlagKind` discriminant (`npc-actor`,
+  // `shop-journal`, `object-item`) — NOT the bare entity kind. The
+  // canonical drift-identity check in `src/foundry/documents.ts`
+  // (`matchesSlug`) compares against that discriminant + slug +
+  // campaign_id. Tests mirror that exact shape.
   function withExisting(docs: Array<{ collection: "actors" | "journal" | "items";
-                                       kind: string; slug: string }>): void {
-    type Doc = { flags: { [k: string]: { kind: string; slug: string } } };
+                                       flagKind: string; slug: string;
+                                       campaignId?: string }>): void {
+    type Doc = { flags: { [k: string]: { kind: string; slug: string; campaign_id: string } } };
     const grouped: Record<string, Doc[]> = { actors: [], journal: [], items: [] };
     for (const d of docs) {
       grouped[d.collection]!.push({
-        flags: { [MODULE_ID]: { kind: d.kind, slug: d.slug } },
+        flags: {
+          [MODULE_ID]: {
+            kind:        d.flagKind,
+            slug:        d.slug,
+            campaign_id: d.campaignId ?? "test-campaign",
+          },
+        },
       });
     }
     vi.stubGlobal("game", {
@@ -265,9 +277,9 @@ describe("runBulkImport — skip-if-exists", () => {
 
   it("skips picks whose document already exists in `game` + still imports the rest", async () => {
     withExisting([
-      { collection: "actors",  kind: "npc",    slug: "aldric-harwick" },
-      { collection: "journal", kind: "shop",   slug: "the-crooked-hammer" },
-      { collection: "items",   kind: "object", slug: "thorncall-blade" },
+      { collection: "actors",  flagKind: "npc-actor",      slug: "aldric-harwick" },
+      { collection: "journal", flagKind: "shop-journal",   slug: "the-crooked-hammer" },
+      { collection: "items",   flagKind: "object-item",    slug: "thorncall-blade" },
     ]);
 
     const picks: BulkPick[] = [
@@ -290,7 +302,7 @@ describe("runBulkImport — skip-if-exists", () => {
   });
 
   it("ignores existing docs when skipIfExists is false (overwrite is the default)", async () => {
-    withExisting([{ collection: "actors", kind: "npc", slug: "aldric-harwick" }]);
+    withExisting([{ collection: "actors", flagKind: "npc-actor", slug: "aldric-harwick" }]);
 
     const r = await runBulkImport(
       [{ kind: "npc", slug: "aldric-harwick" }],
@@ -313,10 +325,80 @@ describe("runBulkImport — skip-if-exists", () => {
     expect(r.imported).toHaveLength(1);
   });
 
-  it("only matches when BOTH kind and slug align on the bridge's identity flag", async () => {
-    // Same slug but different kind → must NOT match. Real-world case:
-    // a homebrewed Actor named the same as a saved NPC slug.
-    withExisting([{ collection: "actors", kind: "creature", slug: "aldric-harwick" }]);
+  it("only matches when BOTH discriminant and slug align on the bridge's identity flag", async () => {
+    // Same slug but different FlagKind → must NOT match. Real-world
+    // case: a Creature with the same slug as a saved NPC must not
+    // be treated as an existing NPC by skip-if-exists.
+    withExisting([{ collection: "actors", flagKind: "creature-actor", slug: "aldric-harwick" }]);
+
+    const r = await runBulkImport(
+      [{ kind: "npc", slug: "aldric-harwick" }],
+      { ...BASE_OPTS, skipIfExists: true },
+    );
+    expect(r.skipped).toHaveLength(0);
+    expect(r.imported).toHaveLength(1);
+  });
+
+  it("does not match across campaigns — a same-slug doc from another campaign is not skipped", async () => {
+    // Same kind + slug but campaign_id belongs to a different
+    // dm-assistant campaign → import proceeds (overwrite is the
+    // intended behaviour; the upsert path's `matchesSlug` won't
+    // hit the foreign-campaign doc either, so a new Actor lands).
+    withExisting([{
+      collection:  "actors",
+      flagKind:    "npc-actor",
+      slug:        "aldric-harwick",
+      campaignId:  "other-campaign",
+    }]);
+
+    const r = await runBulkImport(
+      [{ kind: "npc", slug: "aldric-harwick" }],
+      { ...BASE_OPTS, skipIfExists: true },
+    );
+    expect(r.skipped).toHaveLength(0);
+    expect(r.imported).toHaveLength(1);
+  });
+
+  it("skips shop/location/faction/lore picks using their *-journal FlagKind discriminants", async () => {
+    // Verifies the full Journal-kind mapping. Each of the four
+    // journal kinds maps to `<kind>-journal` and lives in
+    // `game.journal`.
+    withExisting([
+      { collection: "journal", flagKind: "shop-journal",     slug: "the-crooked-hammer" },
+      { collection: "journal", flagKind: "location-journal", slug: "harwick-manor"      },
+      { collection: "journal", flagKind: "faction-journal",  slug: "elder-eye-cult"     },
+      { collection: "journal", flagKind: "lore-journal",     slug: "the-fall"           },
+    ]);
+
+    const r = await runBulkImport(
+      [
+        { kind: "shop",     slug: "the-crooked-hammer" },
+        { kind: "location", slug: "harwick-manor"      },
+        { kind: "faction",  slug: "elder-eye-cult"     },
+        { kind: "lore",     slug: "the-fall"           },
+      ],
+      { ...BASE_OPTS, skipIfExists: true },
+    );
+    expect(r.skipped).toHaveLength(4);
+    expect(r.imported).toHaveLength(0);
+    expect(importJournalMock).not.toHaveBeenCalled();
+  });
+
+  it("does not skip user-authored docs that share a slug but lack the bridge's flag set", async () => {
+    // Defence-in-depth: a homebrewed Actor named "aldric-harwick"
+    // with no dm-assistant flags must NOT cause skip-if-exists to
+    // treat the dm-a import as already present.
+    vi.stubGlobal("game", {
+      actors: {
+        contents: [
+          { name: "Aldric (homebrew)", flags: {} },
+          { name: "Aldric (homebrew with foreign flag)",
+            flags: { "some-other-module": { slug: "aldric-harwick" } } },
+        ],
+      },
+      journal: { contents: [] },
+      items:   { contents: [] },
+    });
 
     const r = await runBulkImport(
       [{ kind: "npc", slug: "aldric-harwick" }],
@@ -362,7 +444,9 @@ describe("runBulkImport — progress reporting", () => {
 
   it("still calls onProgress for skipped picks (UI counts skip toward the bar)", async () => {
     vi.stubGlobal("game", {
-      actors:  { contents: [{ flags: { [MODULE_ID]: { kind: "npc", slug: "skip-me" } } }] },
+      actors:  { contents: [{ flags: { [MODULE_ID]: {
+        kind: "npc-actor", slug: "skip-me", campaign_id: "test-campaign",
+      } } }] },
       journal: { contents: [] },
       items:   { contents: [] },
     });

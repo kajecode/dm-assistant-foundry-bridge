@@ -139,7 +139,7 @@ export async function runBulkImport(
     // for any document carrying the bridge's identity flag for this
     // pick's kind + slug.
     if (opts.skipIfExists) {
-      const exists = documentExists(pick);
+      const exists = documentExists(pick, opts.campaignId);
       if (exists) {
         results.skipped.push({
           kind: pick.kind, slug: pick.slug, name: pick.name,
@@ -212,17 +212,35 @@ async function dispatchImport(
 }
 
 
+/** Map a `BulkPick.kind` to the **`FlagKind` discriminant** the
+ *  builders actually stamp onto imported documents
+ *  (see `src/translators/common/buildActorData.ts`). The flag's
+ *  `kind` field stores e.g. `"npc-actor"` / `"shop-journal"` /
+ *  `"object-item"` — NOT the bare entity kind. Pre-#46 the
+ *  orchestrator compared against the bare kind, so skip-if-exists
+ *  never matched anything. */
+function flagKindForBulkPick(kind: BulkKind): string {
+  if (kind === "npc" || kind === "creature") return `${kind}-actor`;
+  if (kind === "object")                     return "object-item";
+  return `${kind}-journal`;   // shop / location / faction / lore
+}
+
 /** Foundry-side check: is there already a document in the world
- *  with the bridge's identity flag for this pick? */
-function documentExists(pick: BulkPick): boolean {
-  const flagPath = `flags.${MODULE_ID}`;
+ *  with the bridge's drift-identity flag set for this pick? Mirrors
+ *  `matchesSlug` in `src/foundry/documents.ts` — slug + discriminant
+ *  + campaign_id triple — so skip-if-exists agrees with the same
+ *  identity the upsert path uses. */
+function documentExists(pick: BulkPick, campaignId: string): boolean {
+  const targetKind = flagKindForBulkPick(pick.kind);
   const lookup = (collection: { contents?: unknown[] } | undefined): boolean => {
     if (!collection?.contents) return false;
     return collection.contents.some((doc) => {
       const flags = (doc as { flags?: Record<string, unknown> })?.flags?.[MODULE_ID];
       if (!flags || typeof flags !== "object") return false;
-      const flagObj = flags as { kind?: string; slug?: string };
-      return flagObj.kind === pick.kind && flagObj.slug === pick.slug;
+      const f = flags as { kind?: string; slug?: string; campaign_id?: string };
+      return f.slug === pick.slug
+          && f.kind === targetKind
+          && f.campaign_id === campaignId;
     });
   };
 
@@ -241,10 +259,4 @@ function documentExists(pick: BulkPick): boolean {
   if (pick.kind === "npc" || pick.kind === "creature") return lookup(g.actors);
   if (pick.kind === "object")                          return lookup(g.items);
   return lookup(g.journal);
-  // (unused flagPath kept above for grep visibility; the actual
-  // lookup walks the contents arrays directly since collection
-  // `.find()` semantics differ across Foundry versions.)
-  // The `flagPath` variable is retained so future refactors that
-  // adopt Foundry's `getFlag` API can grep for the right key.
-  void flagPath;
 }
