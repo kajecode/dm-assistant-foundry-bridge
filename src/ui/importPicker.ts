@@ -486,6 +486,17 @@ export async function openImportPicker(scope: PickerScope = SCOPE_ACTORS): Promi
             return;
           }
 
+          // Close the picker BEFORE kicking off the flow. The picker's
+          // job (returning the picks) is done by this point. Spawning
+          // multiple DialogV2 instances (confirm → progress → results)
+          // from inside an open DialogV2 callback was leaving the picker
+          // frozen with greyed-out buttons after the bulk flow completed
+          // — Foundry v13's auto-close-after-callback logic doesn't fire
+          // cleanly when the callback's awaited work spawns sibling
+          // DialogV2s. The progress + results modals are the operator's
+          // anchor from here.
+          await dlg.close();
+
           // Single-pick fast-path: skip the confirm/progress/results
           // modals + restore the legacy single-item notification flow.
           // Operator click-cost for the common "import one NPC" case
