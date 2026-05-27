@@ -15,6 +15,30 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.15.0] — 2026-05-27
+
+### Added
+
+- **Bulk import — Pattern A multi-select picker + orchestrator** (#39 Phase 1, PR #42). The existing scoped import pickers (NPC / Creature / Object / Shop / Location / Faction / Lore) now let operators select multiple entries at once instead of importing one at a time.
+  - **Multi-select picker** — `<input type="checkbox">` replaces the radio buttons; a Select-all (respects the active kind-toggle AND search-filter visibility) / Clear-selection control and a live selection-count footer sit at the bottom of the list. Submit routes 0 picks → warn, 1 pick → legacy single-flow notifications (same click-cost as pre-#39 for the common case), ≥ 2 → confirm → progress → orchestrator → results.
+  - **Orchestrator** (`src/import/runBulkImport.ts`) — sequential, continue-on-error, `AbortSignal`-based cancel between items, optional `skipIfExists` (kind + slug lookup against `flags.dm-assistant-bridge` on `game.actors / journal / items`). Dispatches npc/creature → `importActor`, object → `importObject`, shop/location/faction/lore → `importJournal`. UI-free — Phase 2's Import-All button will reuse it verbatim.
+  - **Dialog stack** — `bulkConfirmModal` (pre-batch overwrite preview + skip-if-exists toggle), `bulkProgressDialog` (DialogV2 progress bar + Cancel; `rejectClose: true` so the operator can't X-dismiss mid-batch), `bulkResultsModal` (collapsible Imported / Skipped / Failed with Copy-summary to clipboard).
+  - **Shared DialogV2 resolver** — `src/ui/dialogV2.ts` extracts the namespace lookup that was previously local to `importPicker.ts` so all four modals share it.
+  - Phase 2 (Pattern B "Import All [kind]" button + per-kind filter dialog, audit-trail journal) is tracked in bridge#39 and [dm-a#584](https://github.com/kajecode/dm-assistant/issues/584); PR #42 does **not** close either issue.
+
+- **Campaign Codex conversion macro** (#37, PR #41). New `docs/macros/cc-convert-selected-journals.json` Foundry script macro that converts bridge-imported Journals to Campaign Codex sheets via `campaignCodexAPI.convertJournalToCCSheet`. Operators import it once via the Macro Directory and run it on any sidebar selection or open Journal.
+  - Maps the bridge's flag-kind discriminant: `shop-journal` → `shop`, `location-journal` → `location`, `faction-journal` → `group`. `lore-journal` is explicitly skipped with an info notice — CC has no equivalent sheet type, and CC sheets cross-link to lore via `@UUID`.
+  - Resolves targets from the Journal sidebar's multi-select (Ctrl/Shift-click) or the foreground `JournalSheet`. Hand-authored journals (no bridge flag) and unknown flag-kinds are skipped with info notices, not errors. Per-journal CC API failures surface via `ui.notifications.error` + F12 console; the batch keeps going so one bad journal doesn't abort the run.
+  - `DRY_RUN` toggle at the top of the macro logs the conversion plan without touching any documents.
+  - Mirrors the `docs/macros/realign-item-folders.json` precedent (#36). Shipping the macro inside a Foundry compendium pack is tracked separately in #40.
+
+### Internal
+
+- **Removed dead `useCampaignCodex` setting + synced README with reality** (#13, PR #38). The `useCampaignCodex` world-scoped setting registered since v0.1.0 was never read by any code path — no CC integration ever shipped in the bridge's hot path. Setting registration, call sites, the Settings panel row, and the corresponding README row are all removed. Pre-existing worlds with the value persisted are unaffected (Foundry ignores unregistered settings). README rewritten to reflect the real integration story: NPC/Creature/Object imports are direct; CC integration is via the #37 operator macro, not bridge-side hot path. Decision record in [dm-assistant/docs/plans/foundry-integration.md](https://github.com/kajecode/dm-assistant/blob/develop/docs/plans/foundry-integration.md) (dm-a#583).
+- **+30 unit tests:** 16 orchestrator (`tests/runBulkImport.test.ts`) covering routing across all 7 kinds, continue-on-error, AbortSignal cancel, skip-if-exists kind+slug match, `onProgress` exactly-once + post-cancel suppression; 14 picker (`tests/importPicker.test.ts`) covering `pickedActors` multi-row + `data-name` threading, `wireMultiSelect` live count + Select-all visibility filters, `buildBody` checkbox emission, deprecated single-pick shim. 328 → 358 tests pass. Bundle: 157 → 172 KB (gzip 37 → 41 KB).
+- **No API-contract / Foundry-compat change** — still `min-api-contract-version: 0.7.0`, still `minimum: 13, verified: 14, maximum: 14`.
+
+
 ## [0.14.0] — 2026-05-21
 
 ### Added
@@ -116,7 +140,7 @@ Foundry v14 + dnd5e 5.3.
 
 ### ⚠️ Compatibility — breaking for older dm-assistant
 
-- **`min-api-contract-version` bumped `0.5.0` → `0.6.0`.** The `/foundry/faction/{slug}` endpoint ships in dm-assistant **v0.32.0**. Unlike the v0.9.0 spellcasting work (which degrades gracefully), faction import has **no fallback** — it requires the endpoint. Against an older dm-assistant the status indicator goes red and import is disabled until the operator upgrades. Upgrade dm-assistant to ≥ v0.32.0 before installing this release.
+- **`min-api-contract-version` bumped `0.5.0` → `0.6.0`.** The `/foundry/faction/{slug}` endpoint ships in dm-assistant **v0.32.0**. Unlike the v0.9.0 spellcasting work (which degrades gracefully), faction import has **no fallback** — it requires the endpoint. Against an older dm-assistant the status indicator goes red and import is disabled until the operator upgrades. Upgrade dm-assistant to ≥ v0.32.0 before installing this bridge release.
 
 ### Internal
 
