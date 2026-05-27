@@ -41,6 +41,11 @@ import {
 import { importActor } from "../import/importActor.js";
 import { importJournal } from "../import/importJournal.js";
 import { importObject } from "../import/importObject.js";
+import { runBulkImport, type BulkPick } from "../import/runBulkImport.js";
+import { openBulkConfirmModal }   from "./bulkConfirmModal.js";
+import { openBulkProgressDialog } from "./bulkProgressDialog.js";
+import { openBulkResultsModal }   from "./bulkResultsModal.js";
+import { resolveDialogV2 }        from "./dialogV2.js";
 import { getSetting } from "../settings/register.js";
 import { SETTING } from "../settings/keys.js";
 import { log } from "../lib/log.js";
@@ -110,43 +115,8 @@ const KINDS: Record<PickerKind, KindConfig> = {
   },
 };
 
-// ─── DialogV2 namespace resolver ─────────────────────────────────────────────
-
-interface DialogV2Instance {
-  element: HTMLElement;
-  render:  (opts?: { force?: boolean }) => Promise<unknown>;
-  close:   () => Promise<unknown>;
-}
-
-interface DialogV2Constructor {
-  new (opts: {
-    window: { title: string };
-    content: string | HTMLElement;
-    buttons: Array<{
-      action:    string;
-      label:     string;
-      icon?:     string;
-      default?:  boolean;
-      callback?: (event: unknown, button: unknown, dialog: DialogV2Instance) => void | Promise<void>;
-    }>;
-    modal?:        boolean;
-    rejectClose?:  boolean;
-  }): DialogV2Instance;
-}
-
-function resolveDialogV2(): DialogV2Constructor {
-  const g = globalThis as unknown as {
-    foundry?: { applications?: { api?: { DialogV2?: DialogV2Constructor } } };
-  };
-  const v2 = g.foundry?.applications?.api?.DialogV2;
-  if (!v2) {
-    throw new Error(
-      "Foundry DialogV2 is not available — module loaded outside a " +
-      "Foundry v13+ world?",
-    );
-  }
-  return v2;
-}
+// DialogV2 resolver lives in `./dialogV2.ts` since #39 — shared
+// with the bulk-import dialog stack.
 
 // ─── Foundry runtime globals (minimal declarations) ─────────────────────────
 
@@ -192,10 +162,16 @@ function loreToRow(l: SavedLoreSummary): PickerRow {
 
 function rowHtml(row: PickerRow, kind: PickerKind): string {
   const region = row.region ? ` <span class="dab-region">(${escape(row.region)})</span>` : "";
+  // #39 — checkbox (not radio) for multi-select. The kind toggle
+  // still hides/shows whole lists, but the operator's checked state
+  // persists across toggle switches because the inputs stay in the
+  // DOM. `data-name` carries the display name through to the
+  // orchestrator's progress + results messages.
   return `
-    <li class="dab-actor-row" data-kind="${kind}" data-slug="${escape(row.slug)}">
+    <li class="dab-actor-row" data-kind="${kind}" data-slug="${escape(row.slug)}"
+        data-name="${escape(row.name || row.slug)}">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 6px;">
-        <input type="radio" name="dab-actor-pick" value="${kind}:${escape(row.slug)}" />
+        <input type="checkbox" name="dab-actor-pick" value="${kind}:${escape(row.slug)}" />
         <span class="dab-actor-name">${escape(row.name || row.slug)}</span>${region}
       </label>
     </li>
@@ -236,6 +212,21 @@ function buildBody(scope: PickerScope, rows: Map<PickerKind, PickerRow[]>): stri
       </fieldset>
       <input type="search" class="dab-actor-filter" placeholder="Filter by name…"
              style="padding:4px 8px;width:100%;" />
+      <div style="display:flex;gap:12px;font-size:11px;align-items:center;">
+        <button type="button" class="dab-select-all"
+                style="background:transparent;border:0;padding:0;cursor:pointer;
+                       color:var(--color-warm-2,#a0703a);text-decoration:underline;">
+          Select all (visible)
+        </button>
+        <button type="button" class="dab-select-none"
+                style="background:transparent;border:0;padding:0;cursor:pointer;
+                       color:var(--color-warm-2,#a0703a);text-decoration:underline;">
+          Clear selection
+        </button>
+        <span class="dab-selection-count" style="opacity:0.7;margin-left:auto;">
+          0 selected
+        </span>
+      </div>
       <div class="dab-list-container" data-active-kind="${scope[0]}">
         ${lists}
       </div>
@@ -266,6 +257,52 @@ function wireFilter(html: unknown): void {
   });
 }
 
+/** #39 — Wire up the multi-select controls: Select all (visible),
+ *  Clear selection, and the live count. "Visible" means rows that
+ *  are NOT hidden by either the kind-toggle filter or the search
+ *  filter — operator-friendly: "select all" doesn't suddenly include
+ *  rows they can't see. */
+function wireMultiSelect(html: unknown, scope: PickerScope): void {
+  const el = unwrapHtml(html);
+  if (!el) return;
+  const updateCount = (): void => {
+    const checked = el.querySelectorAll<HTMLInputElement>(
+      'input[name="dab-actor-pick"]:checked',
+    ).length;
+    const counter = el.querySelector<HTMLElement>(".dab-selection-count");
+    if (counter) counter.textContent = `${checked} selected`;
+  };
+  const isVisibleRow = (row: HTMLElement): boolean => {
+    // row.style.display is set by wireFilter; the parent list's
+    // display is set by wireKindToggle. Walk up to make sure neither
+    // ancestor is hidden.
+    if (row.style.display === "none") return false;
+    const list = row.closest<HTMLElement>(".dab-actor-list");
+    if (list && list.style.display === "none") return false;
+    return true;
+  };
+  el.querySelector<HTMLElement>(".dab-select-all")?.addEventListener("click", () => {
+    el.querySelectorAll<HTMLElement>(".dab-actor-row").forEach((row) => {
+      if (!isVisibleRow(row)) return;
+      const input = row.querySelector<HTMLInputElement>('input[name="dab-actor-pick"]');
+      if (input && !input.checked) input.checked = true;
+    });
+    updateCount();
+  });
+  el.querySelector<HTMLElement>(".dab-select-none")?.addEventListener("click", () => {
+    el.querySelectorAll<HTMLInputElement>(
+      'input[name="dab-actor-pick"]:checked',
+    ).forEach((input) => { input.checked = false; });
+    updateCount();
+  });
+  el.querySelectorAll<HTMLInputElement>('input[name="dab-actor-pick"]').forEach((input) => {
+    input.addEventListener("change", updateCount);
+  });
+  updateCount();
+  // scope param retained for future per-kind select-all variants.
+  void scope;
+}
+
 function wireKindToggle(html: unknown, scope: PickerScope): void {
   const el = unwrapHtml(html);
   if (!el) return;
@@ -285,18 +322,37 @@ function wireKindToggle(html: unknown, scope: PickerScope): void {
   });
 }
 
-/** Returns the picked (kind, slug) pair, or null. The radio value is
- *  `"<kind>:<slug>"`. Validated against the active scope so a stale
- *  DOM value can't dispatch an out-of-scope import. */
-function pickedActor(html: unknown, scope: PickerScope): { kind: PickerKind; slug: string } | null {
+/** Returns the picked (kind, slug, name) tuples for ALL checked
+ *  rows, across all kind-toggle filters. The checkbox value is
+ *  `"<kind>:<slug>"`. Validated against the active scope so stale
+ *  DOM values can't dispatch out-of-scope imports.
+ *
+ *  #39 — was previously `pickedActor` (singular, radio-driven);
+ *  multi-select changes the contract to a list. */
+function pickedActors(html: unknown, scope: PickerScope): Array<{
+  kind: PickerKind; slug: string; name: string;
+}> {
   const el = unwrapHtml(html);
-  if (!el) return null;
-  const checked = el.querySelector<HTMLInputElement>('input[name="dab-actor-pick"]:checked');
-  if (!checked) return null;
-  const [rawKind, slug] = checked.value.split(":");
-  if (!slug) return null;
-  if (!scope.includes(rawKind as PickerKind)) return null;
-  return { kind: rawKind as PickerKind, slug };
+  if (!el) return [];
+  const out: Array<{ kind: PickerKind; slug: string; name: string }> = [];
+  const checked = el.querySelectorAll<HTMLInputElement>('input[name="dab-actor-pick"]:checked');
+  checked.forEach((input) => {
+    const [rawKind, slug] = input.value.split(":");
+    if (!slug) return;
+    if (!scope.includes(rawKind as PickerKind)) return;
+    const row  = input.closest<HTMLElement>(".dab-actor-row");
+    const name = row?.dataset.name ?? slug;
+    out.push({ kind: rawKind as PickerKind, slug, name });
+  });
+  return out;
+}
+
+/** @deprecated test-only re-export; returns the first checked pick
+ *  for backwards-compat with pre-#39 tests. Multi-select callers
+ *  should use `pickedActors` directly. */
+function pickedActor(html: unknown, scope: PickerScope): { kind: PickerKind; slug: string } | null {
+  const picks = pickedActors(html, scope);
+  return picks[0] ? { kind: picks[0].kind, slug: picks[0].slug } : null;
 }
 
 /** @deprecated test-only re-export; uses the full kind set. */
@@ -351,6 +407,67 @@ export async function openImportPicker(scope: PickerScope = SCOPE_ACTORS): Promi
     return;
   }
 
+  // ── Single-pick legacy flow + bulk flow helpers ──────────────────────────
+  // Closed over by the import-button callback below.
+
+  const runSinglePickLegacy = async (pick: BulkPick): Promise<void> => {
+    try {
+      ui.notifications.info(`Importing ${pick.kind} ${pick.slug}…`);
+      if (pick.kind === "npc" || pick.kind === "creature") {
+        const r = await importActor({
+          baseUrl, apiKey: apiKey || undefined, campaignId,
+          slug: pick.slug, kind: pick.kind, dataPrefix,
+        });
+        const journalMsg =
+          r.journal === "created" ? " + DM-notes journal created" :
+          r.journal === "updated" ? " + DM-notes journal updated" :
+          r.journal === "deleted" ? " (stale DM-notes journal removed)" : "";
+        ui.notifications.info(
+          `Imported ${r.kind} ${r.slug} — actor ${r.actor}${journalMsg}.`,
+        );
+      } else if (pick.kind === "object") {
+        const r = await importObject({
+          baseUrl, apiKey: apiKey || undefined, campaignId, slug: pick.slug,
+        });
+        ui.notifications.info(`Imported object ${r.slug} — Item ${r.item}.`);
+      } else {
+        const r = await importJournal({
+          baseUrl, apiKey: apiKey || undefined, campaignId,
+          slug: pick.slug, kind: pick.kind, dataPrefix,
+        });
+        ui.notifications.info(`Imported ${r.kind} ${r.slug} — journal ${r.journal}.`);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.warn("import failed", msg);
+      ui.notifications.error(`Import failed: ${msg}`);
+    }
+  };
+
+  const runBulkPicks = async (picks: BulkPick[]): Promise<void> => {
+    // 1. Confirm (with the skip-if-exists toggle).
+    const confirm = await openBulkConfirmModal(picks);
+    if (!confirm.confirmed) return;
+
+    // 2. Open progress dialog (provides the AbortSignal + update fn).
+    const progress = await openBulkProgressDialog();
+
+    // 3. Run the orchestrator. Continue-on-error; cancel between picks.
+    const result = await runBulkImport(picks, {
+      baseUrl,
+      apiKey:       apiKey || undefined,
+      campaignId,
+      dataPrefix,
+      skipIfExists: confirm.skipIfExists,
+      signal:       progress.signal,
+      onProgress:   (i, total, pick) => progress.update(i, total, pick.name ?? pick.slug),
+    });
+
+    // 4. Close progress; open results.
+    await progress.close();
+    await openBulkResultsModal(result);
+  };
+
   const DialogV2 = resolveDialogV2();
   const dialog = new DialogV2({
     window: { title: "Import from dm-assistant" },
@@ -363,42 +480,22 @@ export async function openImportPicker(scope: PickerScope = SCOPE_ACTORS): Promi
         icon:    "fas fa-download",
         default: true,
         callback: async (_event, _button, dlg) => {
-          const pick = pickedActor(dlg.element, scope);
-          if (!pick) {
-            ui.notifications.warn("Pick an entity first.");
+          const picks = pickedActors(dlg.element, scope);
+          if (picks.length === 0) {
+            ui.notifications.warn("Pick at least one entity first.");
             return;
           }
-          try {
-            ui.notifications.info(`Importing ${pick.kind} ${pick.slug}…`);
-            if (pick.kind === "npc" || pick.kind === "creature") {
-              const r = await importActor({
-                baseUrl, apiKey: apiKey || undefined, campaignId,
-                slug: pick.slug, kind: pick.kind, dataPrefix,
-              });
-              const journalMsg =
-                r.journal === "created" ? " + DM-notes journal created" :
-                r.journal === "updated" ? " + DM-notes journal updated" :
-                r.journal === "deleted" ? " (stale DM-notes journal removed)" : "";
-              ui.notifications.info(
-                `Imported ${r.kind} ${r.slug} — actor ${r.actor}${journalMsg}.`,
-              );
-            } else if (pick.kind === "object") {
-              const r = await importObject({
-                baseUrl, apiKey: apiKey || undefined, campaignId, slug: pick.slug,
-              });
-              ui.notifications.info(`Imported object ${r.slug} — Item ${r.item}.`);
-            } else {
-              const r = await importJournal({
-                baseUrl, apiKey: apiKey || undefined, campaignId,
-                slug: pick.slug, kind: pick.kind, dataPrefix,
-              });
-              ui.notifications.info(`Imported ${r.kind} ${r.slug} — journal ${r.journal}.`);
-            }
-          } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            log.warn("import failed", msg);
-            ui.notifications.error(`Import failed: ${msg}`);
+
+          // Single-pick fast-path: skip the confirm/progress/results
+          // modals + restore the legacy single-item notification flow.
+          // Operator click-cost for the common "import one NPC" case
+          // stays the same as pre-#39. Multi-pick (≥2) always routes
+          // through the full bulk flow.
+          if (picks.length === 1) {
+            await runSinglePickLegacy(picks[0]!);
+            return;
           }
+          await runBulkPicks(picks);
         },
       },
     ],
@@ -407,6 +504,7 @@ export async function openImportPicker(scope: PickerScope = SCOPE_ACTORS): Promi
   await dialog.render({ force: true });
   wireFilter(dialog.element);
   wireKindToggle(dialog.element, scope);
+  wireMultiSelect(dialog.element, scope);
 }
 
 // Test-only exports.
@@ -414,7 +512,11 @@ export const _internalForTests = {
   unwrapHtml,
   pickedSlug,
   pickedActor,
+  pickedActors,
   resolveDialogV2,
   buildBody,
+  wireFilter,
+  wireKindToggle,
+  wireMultiSelect,
   KINDS,
 };
