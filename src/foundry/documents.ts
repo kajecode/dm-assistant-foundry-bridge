@@ -13,6 +13,7 @@
 import type { ActorImportData, FlagKind, JournalImportData } from "../translators/common/buildActorData.js";
 import { MODULE_ID, flagKindFor } from "../translators/common/buildActorData.js";
 import type { DnD5eItemData } from "../translators/dnd5e/items.js";
+import type { Pf2eItemData }  from "../translators/pf2e/items.js";
 import { ITEM_SOURCE_MARKER } from "../translators/dnd5e/items.js";
 import type { ActorKind } from "../api/types.js";
 import { log } from "../lib/log.js";
@@ -130,7 +131,7 @@ function matchesSlug(d: FoundryDocLike, slug: string, campaignId: string, kind: 
  */
 export async function createOrUpdateActor(
   actor: ActorImportData,
-  items: DnD5eItemData[] = [],
+  items: (DnD5eItemData | Pf2eItemData)[] = [],
 ): Promise<PersistResult> {
   const slug       = actor.flags[MODULE_ID].slug;
   const campaignId = actor.flags[MODULE_ID].campaign_id;
@@ -170,7 +171,7 @@ export async function createOrUpdateActor(
  */
 async function syncEmbeddedItems(
   actor: FoundryActorLike,
-  items: DnD5eItemData[],
+  items: (DnD5eItemData | Pf2eItemData)[],
   slug:  string,
 ): Promise<void> {
   const existing = actor.items.contents ?? [];

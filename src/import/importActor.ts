@@ -38,6 +38,7 @@ import {
 } from "../foundry/documents.js";
 import { resolveActorFolderId, resolveDmNotesFolderId } from "../foundry/folders.js";
 import { resolveItemsAgainstCompendiums } from "../foundry/compendiumResolve.js";
+import type { DnD5eItemData }              from "../translators/dnd5e/items.js";
 import { uploadToFoundry } from "../foundry/upload.js";
 import { log } from "../lib/log.js";
 
@@ -127,12 +128,24 @@ export async function importActor(opts: ImportActorOptions): Promise<ImportActor
   // off by default via `itemCompendiums`) → LLM stub. Foundry-runtime
   // step, so it runs here in the orchestrator, not in the pure
   // translator. Never throws — a miss degrades to the stub.
-  const resolvedItems  = await resolveItemsAgainstCompendiums(bundle.items, {
-    baseUrl:    opts.baseUrl,
-    apiKey:     opts.apiKey,
-    timeoutMs:  opts.timeoutMs,
-    campaignId: opts.campaignId,
-  });
+  // Compendium resolution applies to dnd5e items only — the
+  // resolver looks up entries in the dnd5e SRD compendium namespace
+  // and would mis-match PF2e items by name (e.g. a PF2e "Longsword"
+  // weapon would name-match the dnd5e SRD Longsword and get the
+  // wrong shape overlaid). PF2e items already carry full mechanical
+  // data from the dm-assistant extractor and don't need a post-pass.
+  // bridge#48.
+  const resolvedItems = bundle.ruleset === "dnd5e"
+    ? await resolveItemsAgainstCompendiums(
+        bundle.items as DnD5eItemData[],
+        {
+          baseUrl:    opts.baseUrl,
+          apiKey:     opts.apiKey,
+          timeoutMs:  opts.timeoutMs,
+          campaignId: opts.campaignId,
+        },
+      )
+    : bundle.items;
   const actorResult     = await createOrUpdateActor(actorWithImages, resolvedItems);
 
   let journalResult: PersistResult | "skipped" | "deleted";
