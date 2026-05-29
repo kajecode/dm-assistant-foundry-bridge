@@ -253,14 +253,17 @@ function buildSystemFields(
       log.warn("pf2e stat-block translation failed; biography-only import", e);
       return baseSystem;
     }
-    // Same merge strategy as dnd5e: PF2e translator's own
-    // `details.biography` stub gets overlaid with the rendered
-    // biography from the markdown body.
+    // PF2e stores biography at `system.details.publicNotes`
+    // (HTML, sheet Notes tab) — NOT under `details.biography`.
+    // We keep the base biography in details.biography for parity
+    // with the SystemFields shape but ALSO route it into
+    // publicNotes so the PF2e sheet renders it.
     return {
       ...pf2e,
       details: {
         ...pf2e.details,
-        biography: baseSystem.details.biography,
+        biography:   baseSystem.details.biography,
+        publicNotes: biography,
       },
     } as SystemFields;
   }

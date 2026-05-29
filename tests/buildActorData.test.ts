@@ -363,7 +363,7 @@ describe("buildImportBundle — ruleset dispatch (bridge#48)", () => {
     const bundle = buildImportBundle(payload, { campaignId: "c" });
     expect(bundle.ruleset).toBe("dnd5e");
     // Dnd5e-shaped system carries .abilities.str.value (a score)
-    expect((bundle.actor.system as { abilities: { str: { value: number } } })
+    expect((bundle.actor.system as unknown as { abilities: { str: { value: number } } })
       .abilities.str.value).toBe(10);
   });
 
@@ -385,7 +385,7 @@ describe("buildImportBundle — ruleset dispatch (bridge#48)", () => {
     const bundle = buildImportBundle(payload, { campaignId: "c" });
     expect(bundle.ruleset).toBe("pf2e");
     // Pf2e-shaped system carries .abilities.str.mod (a modifier)
-    const sys = bundle.actor.system as {
+    const sys = bundle.actor.system as unknown as {
       abilities: { str: { mod: number } };
       details:   { level: { value: number } };
       saves:     { fortitude: { value: number } };
@@ -419,7 +419,7 @@ describe("buildImportBundle — ruleset dispatch (bridge#48)", () => {
     });
     const bundle = buildImportBundle(payload, { campaignId: "c" });
     expect(bundle.items).toHaveLength(2);
-    expect(bundle.items[0]!.type).toBe("weapon");   // strike → Foundry weapon
+    expect(bundle.items[0]!.type).toBe("melee");    // strike → PF2e melee Item
     expect(bundle.items[1]!.type).toBe("action");   // reaction → Foundry action
   });
 

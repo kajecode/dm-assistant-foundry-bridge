@@ -69,13 +69,16 @@ import type {
 export const ITEM_SOURCE_MARKER = "dm-assistant";
 
 
-/** Foundry pf2e Item type discriminator. Subset of the PF2e system's
- *  Item type list — only the ones produced by this translator. */
+/** Foundry pf2e Item type discriminator. PF2e NPCs (Actor.type=npc)
+ *  embed Item.type=`melee` for both melee AND ranged natural attacks
+ *  (the in-item `system.weaponType.value` is the discriminator
+ *  inside) — NOT `weapon`, which is the PC-only carried-gear type.
+ *  Item.type=`action` covers granted abilities / reactions /
+ *  activities — NOT `feat`, which is PC-only. */
 export type FoundryPf2eItemType =
-  | "weapon"
+  | "melee"
   | "spell"
   | "action"
-  | "feat"
   | "equipment"
   | "consumable";
 
@@ -140,8 +143,8 @@ function translateItem(
   opts: BuildItemsOptions,
 ): Pf2eItemData {
   const decoratedName  = decorateName(item, opts.actorName);
-  const foundryItemType = mapItemType(item.type);
-  const system          = buildSystem(item, foundryItemType);
+  const foundryItemType = mapItemType(item.type, item);
+  const system          = buildSystem(item, foundryItemType, item.type);
 
   return {
     name: decoratedName,
@@ -160,14 +163,13 @@ function translateItem(
 }
 
 
-/** Apply the naming convention. Strikes + feats get
- *  `"${item.name} (${actor.name})"`; other types stay bare. Matches
- *  the Foundry PF2e compendium convention for natural attacks and
- *  granted abilities. */
+/** Apply the naming convention. Strikes get
+ *  `"${item.name} (${actor.name})"` to match the PF2e bestiary
+ *  natural-attack convention; other types stay bare. */
 function decorateName(item: Pf2eActionItem, actorName: string): string {
   const trimmedActor = actorName.trim();
   if (!trimmedActor) return item.name;
-  if (item.type === "strike" || item.type === "feat") {
+  if (item.type === "strike") {
     return `${item.name} (${trimmedActor})`;
   }
   return item.name;
@@ -179,21 +181,34 @@ function slugifyItemName(raw: string): string {
 }
 
 
-/** Map dm-assistant action type → Foundry PF2e Item type. */
-function mapItemType(t: Pf2eActionItemType): FoundryPf2eItemType {
+/** Map dm-assistant action type → Foundry PF2e Item type. All
+ *  strikes (melee + ranged) use Foundry Item.type=`melee`; the
+ *  in-item `weaponType.value` discriminates. */
+function mapItemType(t: Pf2eActionItemType, _item: Pf2eActionItem): FoundryPf2eItemType {
   switch (t) {
-    case "strike":      return "weapon";
+    case "strike":      return "melee";
     case "spell":       return "spell";
     case "focus_spell": return "spell";
     case "reaction":    return "action";
     case "free_action": return "action";
     case "activity":    return "action";
-    case "feat":        return "feat";
+    case "feat":        return "action";   // PF2e NPCs use Item.action for granted abilities
     case "equipment":   return "equipment";
     case "consumable":  return "consumable";
     case "item":        return "equipment";
-    default:            return "feat";  // safe fallback
+    default:            return "action";   // safe NPC-compatible fallback
   }
+}
+
+
+/** Range-based discriminator for strikes — melee strikes have
+ *  `range.value === 0` (or no range block at all); anything with a
+ *  positive value or increment is a ranged strike. The Foundry
+ *  Item type stays `melee`; only `system.weaponType.value` switches. */
+function _isRangedStrike(item: Pf2eActionItem): boolean {
+  const r = item.range;
+  if (!r) return false;
+  return (r.value ?? 0) > 0 || (r.increment ?? 0) > 0;
 }
 
 
@@ -216,23 +231,26 @@ function _actionCostFields(cost: Pf2eActionItem["action_cost"]): {
 
 
 /** Build the `system` slot for a given item, branching on the
- *  Foundry Item type. */
-function buildSystem(item: Pf2eActionItem, foundryType: FoundryPf2eItemType): Record<string, unknown> {
+ *  Foundry Item type. `sourceType` is the original dm-assistant
+ *  action type (strike/focus_spell/etc.) which carries info beyond
+ *  the Foundry type (e.g. focus_spell vs spell discriminator). */
+function buildSystem(
+  item:        Pf2eActionItem,
+  foundryType: FoundryPf2eItemType,
+  sourceType:  Pf2eActionItemType,
+): Record<string, unknown> {
   const baseDescription = renderMarkdown(buildDescriptionMarkdown(item));
   const traits          = item.traits ?? [];
   const actionCost      = _actionCostFields(item.action_cost);
 
-  if (foundryType === "weapon") {
-    return _buildWeaponSystem(item, baseDescription, traits, actionCost);
+  if (foundryType === "melee") {
+    return _buildStrikeSystem(item, baseDescription, traits);
   }
   if (foundryType === "spell") {
-    return _buildSpellSystem(item, baseDescription, traits, actionCost);
+    return _buildSpellSystem(item, baseDescription, traits, actionCost, sourceType);
   }
   if (foundryType === "action") {
     return _buildActionSystem(item, baseDescription, traits, actionCost);
-  }
-  if (foundryType === "feat") {
-    return _buildFeatSystem(item, baseDescription, traits, actionCost);
   }
   if (foundryType === "equipment" || foundryType === "consumable") {
     return _buildGearSystem(item, baseDescription, traits);
@@ -268,95 +286,171 @@ function buildDescriptionMarkdown(item: Pf2eActionItem): string {
 }
 
 
-function _buildWeaponSystem(
+/** NPC strike system shape (Foundry pf2e Item.type=`melee`, which
+ *  PF2e uses for BOTH melee AND ranged NPC strikes — `weaponType.value`
+ *  is the in-item discriminator). PF2e v6.x schema (from
+ *  `foundryvtt/pf2e/src/module/item/melee/data.ts`):
+ *
+ *    REQUIRED:
+ *    - system.bonus.value: integer (attack modifier)
+ *    - system.damageRolls: Record<key, {damage: string, damageType: string, category: string | null}>
+ *    - system.traits.value: string[] (NPCAttackTrait[] but lenient at runtime)
+ *    - system.traits.otherTags: string[]
+ *    - system.attackEffects.value: string[]
+ *
+ *  Missing any of these makes the Foundry Item.create() reject the
+ *  doc — which is why my earlier `weapon`-type emission dropped on
+ *  embed. */
+/** NPC strike system shape — PF2e v6.x melee Item schema from
+ *  `~/git/pf2e/src/module/item/melee/data.ts`. The Item.type stays
+ *  `"melee"` for BOTH melee and ranged natural attacks; the
+ *  range-increment field is the in-item discriminator:
+ *    - melee strikes: range omitted / increment null
+ *    - ranged strikes: range.increment set to the per-step distance
+ *
+ *  REQUIRED fields per the schema:
+ *    - description.{value, gm}
+ *    - traits.{value, otherTags}
+ *    - action: "strike" (the only NPC strike value)
+ *    - bonus.value (attack modifier)
+ *    - damageRolls (Record<key, {damage, damageType, category}>)
+ *    - attackEffects.value
+ *    - subjectToMAP (boolean — strikes are MAP-eligible)
+ *
+ *  Missing any required field makes the embed silently drop. */
+function _buildStrikeSystem(
   item:        Pf2eActionItem,
   description: string,
   traits:      string[],
-  actionCost:  ReturnType<typeof _actionCostFields>,
 ): Record<string, unknown> {
+  const damage     = item.damage ?? null;
+  const formula    = damage?.formula ?? "";
+  const damageType = damage?.types?.[0] ?? "bludgeoning";
+  // damageRolls keys are arbitrary strings; we use "0" to keep the
+  // dict shape compact. The PF2e schema's category field is
+  // required-nullable; null means "ordinary damage" (not persistent
+  // / precision / splash).
+  const damageRolls: Record<string, { damage: string; damageType: string; category: string | null }> = formula
+    ? { 0: { damage: formula, damageType, category: null } }
+    : {};
+
   const range          = item.range ?? null;
-  const rangeValue     = range?.value     ?? 0;
-  const rangeIncrement = range?.increment ?? 0;
-  const isRanged       = rangeValue > 0 || rangeIncrement > 0;
-  const damage         = item.damage ?? null;
-  const formula        = damage?.formula ?? "";
-  const damageType     = damage?.types?.[0] ?? "";
-  // Best-effort split of "1d8+5" into die + modifier. Foundry pf2e's
-  // weapon Item splits these into `damage.dice` (count) + `damage.die`
-  // (face) + `damage.modifier`. We capture the formula verbatim in
-  // `system.damage.value` as a fallback for hand-tuning, then provide
-  // structured fields on a best-effort basis.
-  const diceMatch = formula.match(/^(\d+)d(\d+)(?:([+-]\d+))?/);
-  const damageDice     = diceMatch && diceMatch[1] ? Number.parseInt(diceMatch[1], 10) : 0;
-  const damageDie      = diceMatch && diceMatch[2] ? `d${diceMatch[2]}`               : "";
-  const damageModifier = diceMatch && diceMatch[3] ? Number.parseInt(diceMatch[3], 10) : 0;
+  const rangeIncrement = range?.increment ?? range?.value ?? 0;
+  const isRanged       = _isRangedStrike(item);
 
   return {
-    description: { value: description, gm: "" },
-    traits:      { value: traits, rarity: "common" },
-    actions:     actionCost.actions,
-    actionType:  actionCost.actionType,
-    bonus:       { value: item.attack_mod ?? 0 },
-    damage: {
-      // Modern PF2e key — the sheet renders this directly.
-      dice:       damageDice,
-      die:        damageDie,
-      modifier:   damageModifier,
-      damageType,
-      // Legacy / fallback field for hand-tuning.
-      value:      formula,
-      // PF2e damage categories: persistent damage is rendered into
-      // the description (above) rather than via a structured field
-      // in v1; the bridge translator can add it once we wire #581.
+    description:    { value: description, gm: "" },
+    traits: {
+      value:        traits,
+      otherTags:    [],
     },
+    action:         "strike",
+    bonus:          { value: item.attack_mod ?? 0 },
+    damageRolls,
+    attackEffects:  { value: [] },
+    subjectToMAP:   true,
     range: {
-      value:     isRanged ? rangeValue     : 0,
-      increment: isRanged ? rangeIncrement : 0,
-      max:       0,
+      increment: isRanged ? rangeIncrement : null,
+      max:       null,
     },
-    /** Strikes default to melee group; ranged strikes get "ranged".
-     *  The PF2e sheet doesn't strictly require this but it improves
-     *  the auto-derived attack-modifier rolling. */
-    group:       isRanged ? "ranged" : "sword",
   };
 }
 
 
+/** PF2e Spell Item (`Item.type = "spell"`) — schema from
+ *  `~/git/pf2e/src/module/item/spell/data.ts`. This is large because
+ *  the Spell schema carries many required fields (target / range /
+ *  time / duration / cost / counteraction / etc).
+ *
+ *  KNOWN GAP (bridge#48 PR follow-up): for spells to render on the
+ *  Foundry PF2e sheet's Spells tab, each spell needs its
+ *  `location.value` set to the ID of a SpellcastingEntry Item also
+ *  embedded on the actor. This translator does NOT yet create that
+ *  entry — Phase 2 work. For now `location.value: null` means
+ *  "unattached spell" — the doc will validate and create, but the
+ *  sheet's Spells tab will be empty. The operator can manually move
+ *  the spells to a spellcasting entry from the sidebar. */
 function _buildSpellSystem(
   item:        Pf2eActionItem,
   description: string,
   traits:      string[],
   actionCost:  ReturnType<typeof _actionCostFields>,
+  sourceType:  Pf2eActionItemType,
 ): Record<string, unknown> {
   const rank      = item.rank ?? 0;
   const tradition = item.tradition ?? "";
-  // Focus discriminator: `focus_spell` type OR explicit focus_cost > 0.
-  const isFocus   = item.type === "focus_spell" || (item.focus_cost ?? 0) > 0;
+  const isFocus   = sourceType === "focus_spell" || (item.focus_cost ?? 0) > 0;
+  const isCantrip = !isFocus && rank === 0;
   const damage    = item.damage ?? null;
   const range     = item.range ?? null;
 
+  const sysTraits = [...traits];
+  if (isFocus)   sysTraits.push("focus");
+  if (isCantrip) sysTraits.push("cantrip");
+
+  // Damage: PF2e Spell uses `system.damage` (NOT damageRolls like
+  // strikes) — Record<key, {formula, type, category, ...}>.
+  const damageBlock: Record<string, unknown> = damage?.formula
+    ? {
+        0: {
+          formula:   damage.formula,
+          type:      damage.types?.[0] ?? "untyped",
+          category:  null,
+          materials: [],
+          applyMod:  false,
+        },
+      }
+    : {};
+
   return {
     description: { value: description, gm: "" },
-    traits:      { value: [...traits, ...(tradition ? [tradition] : [])], rarity: "common" },
-    actions:     actionCost.actions,
-    actionType:  actionCost.actionType,
-    level:       { value: rank },
-    // PF2e categorises spells as `spell` / `cantrip` / `focus` / `ritual`.
-    category:    {
-      value:
-        isFocus      ? "focus"
-        : rank === 0 ? "cantrip"
-        :              "spell",
+    traits: {
+      value:      sysTraits,
+      traditions: tradition ? [tradition] : [],
+      rarity:     "common",
+      otherTags:  [],
     },
-    traditions:  { value: tradition ? [tradition] : [] },
-    range:       { value: range?.value ? String(range.value) : "" },
-    damage:      damage?.formula
-      ? { value: { 0: { formula: damage.formula, type: { value: damage.types?.[0] ?? "" } } } }
-      : { value: {} },
+    level:        { value: rank === 0 ? 1 : rank },   // PF2e spell level minimum is 1
+    requirements: "",
+    target:       { value: "" },
+    range:        { value: range?.value ? `${range.value} feet` : "" },
+    area:         null,
+    time: {
+      value:
+        actionCost.actions.value === 1 ? "1 action"
+        : actionCost.actions.value === 2 ? "2 actions"
+        : actionCost.actions.value === 3 ? "3 actions"
+        : actionCost.actionType.value === "reaction" ? "reaction"
+        : actionCost.actionType.value === "free"     ? "free action"
+        : "",
+    },
+    duration:  { value: "", sustained: false },
+    cost:      { value: "" },
+    counteraction: false,
+    defense:   null,
+    damage:    damageBlock,
+    location: {
+      value:             null,
+      signature:         false,
+      heightenedLevel:   null,
+      autoHeightenLevel: isCantrip || isFocus ? null : null,
+    },
+    ritual: null,
   };
 }
 
 
+/** PF2e action Item (Item.type=`action`) for reactions / free
+ *  actions / activities / NPC granted abilities. Schema from
+ *  `~/git/pf2e/src/module/item/action/data.ts`:
+ *    - traits.{value, otherTags} REQUIRED
+ *    - actionType.value REQUIRED (passive / action / reaction / free)
+ *    - actions.value REQUIRED (1/2/3 or null for passive/reaction/free)
+ *    - category OPTIONAL (offensive / defensive / null)
+ *    - frequency OPTIONAL ({value, max, per})
+ *
+ *  Frequency is left null when the upstream prose didn't specify;
+ *  PF2e expects null rather than empty-object. */
 function _buildActionSystem(
   item:        Pf2eActionItem,
   description: string,
@@ -365,52 +459,41 @@ function _buildActionSystem(
 ): Record<string, unknown> {
   return {
     description: { value: description, gm: "" },
-    traits:      { value: traits, rarity: "common" },
-    actions:     actionCost.actions,
-    actionType:  actionCost.actionType,
-    /** PF2e action Items support a `frequency` slot directly; map
-     *  the free-text upstream form into a single `value` string.
-     *  Foundry's structured frequency object isn't populated in v1. */
-    frequency:   { value: item.frequency ?? "" },
-  };
-}
-
-
-function _buildFeatSystem(
-  item:        Pf2eActionItem,
-  description: string,
-  traits:      string[],
-  actionCost:  ReturnType<typeof _actionCostFields>,
-): Record<string, unknown> {
-  return {
-    description: { value: description, gm: "" },
-    traits:      { value: traits, rarity: "common" },
-    /** Passive feats use `actionType: passive`; granted activities
-     *  (e.g. "Sudden Charge" feat that adds a 2-action activity) get
-     *  the upstream's action cost. */
-    actions:     actionCost.actions,
-    actionType:  actionCost.actionType,
-    /** `featType` is the PF2e categoriser (ancestry / class /
-     *  general / skill / etc.). We default to "classfeat" — the
-     *  operator can re-categorise in Foundry. */
-    featType:    { value: "classfeat" },
-  };
-}
-
-
-function _buildGearSystem(
-  item:        Pf2eActionItem,
-  description: string,
-  traits:      string[],
-): Record<string, unknown> {
-  return {
-    description: { value: description, gm: "" },
-    traits:      { value: traits, rarity: "common" },
-    quantity:    1,
-    weight:      { value: 0 },
-    price:       { value: { gp: 0 } },
-    equipped: {
-      carryType: "worn",
+    traits: {
+      value:     traits,
+      otherTags: [],
     },
+    actionType: actionCost.actionType,
+    actions:    actionCost.actions,
+    category:   null,
+    frequency:  null,
+    deathNote:  false,
+    selfEffect: null,
+  };
+}
+
+
+/** Equipment / consumable Item. PF2e v6.x PhysicalItem schema
+ *  requires several inherited fields — quantity, bulk, price,
+ *  usage, invested. Minimum viable shape so the item creates +
+ *  shows up in the Inventory tab. */
+function _buildGearSystem(
+  _item:       Pf2eActionItem,
+  description: string,
+  traits:      string[],
+): Record<string, unknown> {
+  return {
+    description: { value: description, gm: "" },
+    traits: {
+      value:     traits,
+      rarity:    "common",
+      otherTags: [],
+    },
+    usage:       { value: "worn" },
+    invested:    true,
+    bulk:        { value: 0 },
+    quantity:    1,
+    price:       { value: { gp: 0 } },
+    weight:      { value: 0 },
   };
 }

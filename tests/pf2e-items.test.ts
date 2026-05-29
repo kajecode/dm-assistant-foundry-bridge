@@ -106,9 +106,9 @@ function _opts() {
 describe("buildPf2eItems — strike", () => {
   const items = buildPf2eItems(_strike(), _opts());
 
-  it("maps to Foundry pf2e type=weapon with decorated name", () => {
+  it("maps to Foundry pf2e Item.type=melee with decorated name", () => {
     expect(items).toHaveLength(1);
-    expect(items[0]!.type).toBe("weapon");
+    expect(items[0]!.type).toBe("melee");
     expect(items[0]!.name).toBe("longsword (Eldrin Galanodel)");
   });
 
@@ -116,39 +116,45 @@ describe("buildPf2eItems — strike", () => {
     expect((items[0]!.system as { bonus: { value: number } }).bonus.value).toBe(14);
   });
 
-  it("populates damage with dice/die/modifier + verbatim formula", () => {
-    const damage = (items[0]!.system as { damage: Record<string, unknown> }).damage;
-    expect(damage.dice).toBe(1);
-    expect(damage.die) .toBe("d8");
-    expect(damage.modifier).toBe(5);
-    expect(damage.damageType).toBe("slashing");
-    expect(damage.value).toBe("1d8+5");
+  it("populates damageRolls keyed-dict per PF2e melee schema", () => {
+    const damageRolls = (items[0]!.system as {
+      damageRolls: Record<string, { damage: string; damageType: string; category: string | null }>;
+    }).damageRolls;
+    expect(damageRolls[0]!.damage)     .toBe("1d8+5");
+    expect(damageRolls[0]!.damageType) .toBe("slashing");
+    expect(damageRolls[0]!.category)   .toBeNull();
   });
 
-  it("melee strikes set range.value=0 + group=sword", () => {
-    const sys = items[0]!.system as { range: { value: number; increment: number }; group: string };
-    expect(sys.range.value)    .toBe(0);
-    expect(sys.range.increment).toBe(0);
-    expect(sys.group)          .toBe("sword");
+  it("melee strikes have range.increment=null", () => {
+    const sys = items[0]!.system as { range: { increment: number | null } };
+    expect(sys.range.increment).toBeNull();
   });
 
-  it("ranged strikes set range.increment + group=ranged", () => {
+  it("ranged strikes set range.increment", () => {
     const ranged = buildPf2eItems(_rangedStrike(), _opts());
-    const sys = ranged[0]!.system as { range: { value: number; increment: number }; group: string };
-    expect(sys.range.value)    .toBe(100);
+    const sys = ranged[0]!.system as { range: { increment: number | null } };
     expect(sys.range.increment).toBe(100);
-    expect(sys.group)          .toBe("ranged");
   });
 
-  it("propagates action_cost as actions.value=1 + actionType=action", () => {
-    const sys = items[0]!.system as { actions: { value: number | null }; actionType: { value: string } };
-    expect(sys.actions.value)   .toBe(1);
-    expect(sys.actionType.value).toBe("action");
+  it("sets system.action to 'strike' (PF2e schema discriminator)", () => {
+    const sys = items[0]!.system as { action: string };
+    expect(sys.action).toBe("strike");
   });
 
-  it("propagates traits", () => {
-    const sys = items[0]!.system as { traits: { value: string[] } };
-    expect(sys.traits.value).toEqual(["Versatile P"]);
+  it("sets subjectToMAP true so strikes participate in MAP", () => {
+    const sys = items[0]!.system as { subjectToMAP: boolean };
+    expect(sys.subjectToMAP).toBe(true);
+  });
+
+  it("emits attackEffects.value as required empty array", () => {
+    const sys = items[0]!.system as { attackEffects: { value: string[] } };
+    expect(sys.attackEffects.value).toEqual([]);
+  });
+
+  it("propagates traits.value + otherTags=[]", () => {
+    const sys = items[0]!.system as { traits: { value: string[]; otherTags: string[] } };
+    expect(sys.traits.value)     .toEqual(["Versatile P"]);
+    expect(sys.traits.otherTags) .toEqual([]);
   });
 
   it("stamps drop-and-replace source flag + origin name", () => {
@@ -169,24 +175,25 @@ describe("buildPf2eItems — focus_spell", () => {
     expect(items[0]!.type).toBe("spell");
   });
 
-  it("sets system.category.value to focus", () => {
-    const sys = items[0]!.system as { category: { value: string } };
-    expect(sys.category.value).toBe("focus");
+  it("adds 'focus' to traits.value when source type was focus_spell", () => {
+    const sys = items[0]!.system as { traits: { value: string[] } };
+    expect(sys.traits.value).toContain("focus");
   });
 
-  it("propagates rank as system.level.value", () => {
+  it("propagates rank as system.level.value (level >= 1 per PF2e schema)", () => {
     const sys = items[0]!.system as { level: { value: number } };
     expect(sys.level.value).toBe(1);
   });
 
-  it("propagates tradition as traditions.value list + into traits", () => {
-    const sys = items[0]!.system as {
-      traditions: { value: string[] };
-      traits:     { value: string[] };
-    };
-    expect(sys.traditions.value).toEqual(["arcane"]);
-    expect(sys.traits.value)    .toContain("Force");
-    expect(sys.traits.value)    .toContain("arcane");
+  it("propagates tradition as traits.traditions array", () => {
+    const sys = items[0]!.system as { traits: { traditions: string[]; value: string[] } };
+    expect(sys.traits.traditions).toEqual(["arcane"]);
+    expect(sys.traits.value)     .toContain("Force");
+  });
+
+  it("emits location.value=null (spellcasting entry linking is Phase 2)", () => {
+    const sys = items[0]!.system as { location: { value: string | null } };
+    expect(sys.location.value).toBeNull();
   });
 
   it("does NOT decorate spell names with actor suffix", () => {
@@ -229,14 +236,17 @@ describe("buildPf2eItems — reaction", () => {
 describe("buildPf2eItems — feat", () => {
   const items = buildPf2eItems(_feat(), _opts());
 
-  it("maps to Foundry pf2e type=feat with passive action type", () => {
-    expect(items[0]!.type).toBe("feat");
+  it("maps feat to Foundry pf2e Item.type=action (NPC ability)", () => {
+    // PF2e NPC actors use Item.type=action for granted abilities;
+    // Item.type=feat is PC-only and gets rejected on NPC embed.
+    expect(items[0]!.type).toBe("action");
     const sys = items[0]!.system as { actionType: { value: string } };
     expect(sys.actionType.value).toBe("passive");
   });
 
-  it("decorates feat names with actor suffix", () => {
-    expect(items[0]!.name).toBe("Arcane Bond (Eldrin Galanodel)");
+  it("does NOT decorate feat names with actor suffix", () => {
+    // Strikes get the suffix; feats stay bare.
+    expect(items[0]!.name).toBe("Arcane Bond");
   });
 });
 

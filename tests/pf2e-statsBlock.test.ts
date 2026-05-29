@@ -79,36 +79,35 @@ describe("buildPf2eSystemFields — happy path (Eldrin)", () => {
     expect(system.attributes.hp.details)      .toContain("35 base");
   });
 
-  it("maps three saves with proficiency ranks", () => {
+  it("maps three saves with saveDetail strings", () => {
     expect(system.saves.fortitude.value)      .toBe(12);
-    expect(system.saves.fortitude.rank)       .toBe(1);    // trained → 1
+    expect(system.saves.fortitude.saveDetail) .toBe("");
     expect(system.saves.reflex.value)         .toBe(14);
-    expect(system.saves.reflex.rank)          .toBe(2);    // expert → 2
     expect(system.saves.will.value)           .toBe(16);
-    expect(system.saves.will.rank)            .toBe(3);    // master → 3
   });
 
-  it("maps Perception as its own stat with senses", () => {
-    expect(system.attributes.perception.value).toBe(14);
-    expect(system.attributes.perception.rank) .toBe(2);
-    const senseLabels = system.attributes.perception.senses.map((s) => s.value);
-    expect(senseLabels).toContain("Darkvision");
-    expect(senseLabels).toContain("Low-Light Vision");
-    expect(senseLabels).toContain("scent (imprecise) 30 feet");
+  it("maps Perception at top-level system.perception (NOT under attributes)", () => {
+    expect(system.perception.mod).toBe(14);
+    expect(system.perception.vision).toBe(true);
+    const senseTypes = system.perception.senses.map((s) => s.type);
+    expect(senseTypes).toContain("darkvision");
+    expect(senseTypes).toContain("low-light-vision");
+    expect(senseTypes).toContain("scent (imprecise) 30 feet");
   });
 
-  it("uses ability MODIFIERS not scores", () => {
+  it("uses ability MODIFIERS with PF2e labels", () => {
     expect(system.abilities.str.mod).toBe(1);
+    expect(system.abilities.str.label).toBe("Strength");
     expect(system.abilities.dex.mod).toBe(2);
     expect(system.abilities.int.mod).toBe(5);
   });
 
-  it("propagates creature traits + size + alignment", () => {
-    expect(system.details.alignment.value).toBe("NG");
-    expect(system.details.creatureType)   .toBe("Humanoid");
-    expect(system.traits.size.value)      .toBe("medium");
-    expect(system.traits.value)           .toEqual(["Elf", "Humanoid", "Wizard"]);
-    expect(system.details.traits.value)   .toEqual(["Elf", "Humanoid", "Wizard"]);
+  it("propagates creature traits + size (no system.details.traits dup)", () => {
+    expect(system.details.creatureType).toBe("Humanoid");
+    expect(system.traits.size.value)   .toBe("medium");
+    expect(system.traits.value)        .toEqual(["Elf", "Humanoid", "Wizard"]);
+    expect(system.traits.otherTags)    .toEqual([]);
+    expect(system.traits.rarity)       .toBe("common");
   });
 
   it("maps speed.walk to base + other modes to otherSpeeds", () => {
@@ -118,34 +117,39 @@ describe("buildPf2eSystemFields — happy path (Eldrin)", () => {
     ]);
   });
 
-  it("populates spellcasting block with tradition + focus pool", () => {
-    expect(system.spellcasting.tradition)  .toBe("arcane");
-    expect(system.spellcasting.style)      .toBe("prepared");
-    expect(system.spellcasting.dc)         .toBe(24);
-    expect(system.spellcasting.attack)     .toBe(16);
-    expect(system.spellcasting.focusPoints).toBe(2);
-    expect(system.spellcasting.focusPool)  .toBe(2);
+  it("populates focus resource pool when caster has focus points", () => {
+    expect(system.resources.focus).toEqual({ value: 2, max: 2, cap: 3 });
   });
 
-  it("maps skills as keyed entries with modifier + rank", () => {
-    expect(system.skills.arcana?.value).toBe(16);
-    expect(system.skills.arcana?.rank) .toBe(1);
+  it("maps skills with base + mod + visible (PF2e NPC skill shape)", () => {
+    expect(system.skills.arcana?.base) .toBe(16);
     expect(system.skills.arcana?.mod)  .toBe(16);
-    expect(system.skills.society?.value).toBe(14);
-    expect(system.skills.diplomacy?.value).toBe(10);
+    expect(system.skills.arcana?.visible).toBe(true);
+    expect(system.skills.society?.mod) .toBe(14);
+    expect(system.skills.diplomacy?.mod).toBe(10);
     // Lore subtypes get kebab-cased keys
-    expect(system.skills["lore-astronomy"]?.value).toBe(16);
+    expect(system.skills["lore-astronomy"]?.mod).toBe(16);
   });
 
-  it("parses damage routing into Foundry's {type, value?} shape", () => {
+  it("parses damage routing into PF2e Immunity/Weakness/Resistance shape", () => {
     expect(system.attributes.immunities) .toEqual([]);
     expect(system.attributes.weaknesses) .toEqual([{ type: "cold", value: 5 }]);
     expect(system.attributes.resistances).toEqual([]);
   });
 
-  it("propagates languages as a flat value list", () => {
-    expect(system.languages.value) .toEqual(["Common", "Elven", "Draconic"]);
-    expect(system.languages.custom).toBe("");
+  it("propagates languages under system.details.languages (NOT system.languages)", () => {
+    expect(system.details.languages.value)  .toEqual(["Common", "Elven", "Draconic"]);
+    expect(system.details.languages.details).toBe("");
+  });
+
+  it("emits required NPC adjustment + hp.temp + allSaves fields", () => {
+    expect(system.attributes.adjustment)     .toBeNull();
+    expect(system.attributes.hp.temp)        .toBe(0);
+    expect(system.attributes.allSaves.value) .toBe("");
+  });
+
+  it("sets initiative.statistic to perception (NPC default)", () => {
+    expect(system.initiative.statistic).toBe("perception");
   });
 });
 
@@ -154,24 +158,20 @@ describe("buildPf2eSystemFields — happy path (Eldrin)", () => {
 
 
 describe("buildPf2eSystemFields — defaults", () => {
-  it("non-caster collapses spellcasting block to all-zero", () => {
+  it("non-caster has no focus resource entry", () => {
     const stats = _eldrin();
     stats.spellcasting = undefined;
     const system = buildPf2eSystemFields(stats);
-    expect(system.spellcasting.tradition)  .toBe("");
-    expect(system.spellcasting.style)      .toBe("");
-    expect(system.spellcasting.dc)         .toBe(0);
-    expect(system.spellcasting.attack)     .toBe(0);
-    expect(system.spellcasting.focusPoints).toBe(0);
+    expect(system.resources.focus).toBeUndefined();
   });
 
   it("missing optional perception fields default sensibly", () => {
     const stats = _eldrin();
     stats.perception = { mod: 7 };
     const system = buildPf2eSystemFields(stats);
-    expect(system.attributes.perception.value).toBe(7);
-    expect(system.attributes.perception.rank) .toBe(1);
-    expect(system.attributes.perception.senses).toEqual([]);
+    expect(system.perception.mod)     .toBe(7);
+    expect(system.perception.vision)  .toBe(true);
+    expect(system.perception.senses)  .toEqual([]);
   });
 
   it("missing size defaults to medium", () => {
@@ -181,19 +181,11 @@ describe("buildPf2eSystemFields — defaults", () => {
     expect(system.traits.size.value).toBe("medium");
   });
 
-  it("missing alignment defaults to N", () => {
-    const stats = _eldrin();
-    stats.alignment = undefined;
-    const system = buildPf2eSystemFields(stats);
-    expect(system.details.alignment.value).toBe("N");
-  });
-
   it("empty traits list is preserved", () => {
     const stats = _eldrin();
     stats.traits = undefined;
     const system = buildPf2eSystemFields(stats);
     expect(system.traits.value).toEqual([]);
-    expect(system.details.traits.value).toEqual([]);
   });
 
   it("empty skills list yields empty keyed map", () => {
@@ -226,11 +218,11 @@ describe("buildPf2eSystemFields — damage routing", () => {
     expect(system.attributes.immunities)  .toEqual([{ type: "poison" }]);
   });
 
-  it("falls through to type-only when no numeric suffix", () => {
+  it("falls through to value=0 when no numeric suffix (PF2e Weakness.value is required)", () => {
     const stats = _eldrin();
     stats.weaknesses = ["bleed (special)"];
     const system = buildPf2eSystemFields(stats);
-    expect(system.attributes.weaknesses).toEqual([{ type: "bleed (special)" }]);
+    expect(system.attributes.weaknesses).toEqual([{ type: "bleed (special)", value: 0 }]);
   });
 });
 
