@@ -135,6 +135,59 @@ export function buildPf2eItems(
 }
 
 
+/** Bridge-side helper: convert the stats sidecar's carried-items
+ *  string list into bare PF2e equipment Items (#48 follow-up).
+ *
+ *  The dm-assistant Pf2eStatsBlock.items field is a free-text array
+ *  ("staff of evocation", "spellbook", etc.) — separate from the
+ *  actions sidecar which carries mechanical action items. The
+ *  Foundry PF2e sheet's Inventory tab renders embedded Item
+ *  documents only, so the strings need to become Item docs.
+ *
+ *  Each string produces a single equipment Item with bare-minimum
+ *  required PhysicalItem fields populated (per
+ *  `~/git/pf2e/src/module/item/equipment/data.ts`). The operator
+ *  can hand-edit prices / bulk / quantity in Foundry after import.
+ *
+ *  `opts` is reserved for future name decoration; v1 leaves names
+ *  bare (PF2e bestiary convention for carried gear). */
+export function buildPf2eCarriedItems(
+  items:  string[],
+  _opts:  BuildItemsOptions,
+): Pf2eItemData[] {
+  return items
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0)
+    .map((name): Pf2eItemData => ({
+      name,
+      type: "equipment",
+      system: {
+        description: { value: "", gm: "" },
+        traits: {
+          value:     [],
+          rarity:    "common",
+          otherTags: [],
+        },
+        usage:    { value: "worn" },
+        invested: true,
+        bulk:     { value: 0 },
+        quantity: 1,
+        price:    { value: { gp: 0 } },
+        weight:   { value: 0 },
+      },
+      flags: {
+        [MODULE_ID]: {
+          slug:        slugifyItemName(name),
+          source:      ITEM_SOURCE_MARKER,
+          origin_name: name,
+          compendium_source: null,
+          object_slug:       null,
+        },
+      },
+    }));
+}
+
+
 // ─── Per-item translation ──────────────────────────────────────────────────
 
 

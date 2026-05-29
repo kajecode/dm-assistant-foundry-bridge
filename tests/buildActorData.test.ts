@@ -423,6 +423,50 @@ describe("buildImportBundle — ruleset dispatch (bridge#48)", () => {
     expect(bundle.items[1]!.type).toBe("action");   // reaction → Foundry action
   });
 
+  it("converts PF2e stats.items[] strings into equipment Items", () => {
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset: "pf2e",
+          level: 5, ac: 18, hp: 60,
+          saves: { fort: 8, ref: 6, will: 9 },
+          perception: { mod: 9 },
+          ability_mods: { str: 2, dex: 1, con: 2, int: 0, wis: 3, cha: 1 },
+          items: ["staff of evocation", "spellbook", "healing potion"],
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    // Each non-empty string becomes one equipment Item
+    const equipment = bundle.items.filter((it) => it.type === "equipment");
+    expect(equipment).toHaveLength(3);
+    expect(equipment.map((it) => it.name)).toEqual([
+      "staff of evocation",
+      "spellbook",
+      "healing potion",
+    ]);
+  });
+
+  it("dnd5e stats sidecar does NOT trigger carried-items pass", () => {
+    // The dnd5e StatsBlock schema has no `items: string[]` field;
+    // gear lives in the actions sidecar. The carried-items pass
+    // must not fire for non-pf2e rulesets.
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset: "dnd5e",
+          ac: 14, hp: 22, cr: "1/4", size: "med",
+          type: { value: "humanoid" },
+          abilities: { str: 10, dex: 12, con: 10, int: 10, wis: 12, cha: 10 },
+          items: ["should-not-appear"],   // ignored because non-pf2e
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    const equipment = bundle.items.filter((it) => it.type === "equipment");
+    expect(equipment).toEqual([]);
+  });
+
   it("missing stats sidecar yields bundle.ruleset=unknown + biography-only", () => {
     const payload = makePayload({});   // no stats at all
     const bundle = buildImportBundle(payload, { campaignId: "c" });

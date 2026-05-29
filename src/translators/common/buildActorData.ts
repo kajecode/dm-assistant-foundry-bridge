@@ -26,7 +26,8 @@ import type {
 }                                  from "../dnd5e/types.js";
 import { buildPf2eSystemFields,
          type Pf2eSystemFields }   from "../pf2e/statsBlock.js";
-import { buildPf2eItems,
+import { buildPf2eCarriedItems,
+         buildPf2eItems,
          type Pf2eItemData }       from "../pf2e/items.js";
 import type {
   Pf2eStatsActions,
@@ -346,6 +347,20 @@ export function buildImportBundle(
   // Failures degrade to biography-only without surfacing — same
   // policy as the stats-block translator.
   const items = buildActorItems(payload, actor.name);
+
+  // PF2e carried-items pass — bridge#48 follow-up. The PF2e stats
+  // sidecar carries a `items: string[]` list (free-text carried
+  // gear) that's separate from the actions sidecar. Convert each
+  // string into a bare PF2e equipment Item so the actor's
+  // Inventory tab renders. dnd5e doesn't have this concept (gear
+  // is already in the actions sidecar as type: equipment), so the
+  // pass-through is pf2e-only.
+  const rawStatsForItems = payload.front_matter.stats as
+    | { ruleset?: string; items?: string[] }
+    | undefined;
+  if (rawStatsForItems?.ruleset === "pf2e" && Array.isArray(rawStatsForItems.items)) {
+    items.push(...buildPf2eCarriedItems(rawStatsForItems.items, { actorName: actor.name }));
+  }
 
   // Ruleset propagation (bridge#48). The orchestrator branches on
   // this so dnd5e items go through SRD compendium resolution but
