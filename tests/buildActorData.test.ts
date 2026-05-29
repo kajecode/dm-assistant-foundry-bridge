@@ -311,11 +311,14 @@ describe("buildImportBundle — embedded items (bridge#20)", () => {
     expect(bundle.items[0]!.flags[MODULE_ID].source).toBe("dm-assistant");
   });
 
-  it("skips items translation when actions.ruleset isn't dnd5e", () => {
+  it("skips items translation for an unsupported ruleset", () => {
+    // dnd5e + pf2e are both supported in v0.x — use a ruleset name
+    // that won't be added: original Pathfinder ("pf1e") is the
+    // canonical "out of scope" choice per the bridge roadmap.
     const payload = makePayload({
       front_matter: {
         actions: {
-          ruleset: "pf2e",
+          ruleset: "pf1e",
           items: [{ name: "Strike", type: "weapon" }],
         },
       },
@@ -324,6 +327,7 @@ describe("buildImportBundle — embedded items (bridge#20)", () => {
     expect(bundle.items).toEqual([]);
     // Actor + biography still come through — items skip is non-fatal.
     expect(bundle.actor.name).toBe("Aldric Harwick");
+    expect(bundle.ruleset).toBe("unknown");
   });
 
   it("preserves the actor build when actions field is malformed", () => {
@@ -336,5 +340,142 @@ describe("buildImportBundle — embedded items (bridge#20)", () => {
     const bundle = buildImportBundle(payload, { campaignId: "c" });
     expect(bundle.items).toEqual([]);
     expect(bundle.actor.name).toBe("Aldric Harwick");
+  });
+});
+
+
+// ─── bridge#48: ruleset dispatch ───────────────────────────────────────────
+
+
+describe("buildImportBundle — ruleset dispatch (bridge#48)", () => {
+  it("dnd5e stats sidecar produces dnd5e-shaped system + bundle.ruleset=dnd5e", () => {
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset: "dnd5e",
+          ac: 14, hp: 22, cr: "1/4",
+          size: "med",
+          type: { value: "humanoid" },
+          abilities: { str: 10, dex: 12, con: 10, int: 10, wis: 12, cha: 10 },
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    expect(bundle.ruleset).toBe("dnd5e");
+    // Dnd5e-shaped system carries .abilities.str.value (a score)
+    expect((bundle.actor.system as unknown as { abilities: { str: { value: number } } })
+      .abilities.str.value).toBe(10);
+  });
+
+  it("pf2e stats sidecar produces pf2e-shaped system + bundle.ruleset=pf2e", () => {
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset:    "pf2e",
+          level:      5,
+          ac:         18,
+          hp:         60,
+          saves:      { fort: 8, ref: 6, will: 9 },
+          perception: { mod: 9 },
+          ability_mods: { str: 2, dex: 1, con: 2, int: 0, wis: 3, cha: 1 },
+          creature_type: "Humanoid",
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    expect(bundle.ruleset).toBe("pf2e");
+    // Pf2e-shaped system carries .abilities.str.mod (a modifier)
+    const sys = bundle.actor.system as unknown as {
+      abilities: { str: { mod: number } };
+      details:   { level: { value: number } };
+      saves:     { fortitude: { value: number } };
+    };
+    expect(sys.abilities.str.mod)        .toBe(2);
+    expect(sys.details.level.value)      .toBe(5);
+    expect(sys.saves.fortitude.value)    .toBe(8);
+  });
+
+  it("pf2e actions sidecar produces pf2e item entries", () => {
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset: "pf2e",
+          level: 5, ac: 18, hp: 60,
+          saves: { fort: 8, ref: 6, will: 9 },
+          perception: { mod: 9 },
+          ability_mods: { str: 2, dex: 1, con: 2, int: 0, wis: 3, cha: 1 },
+        },
+        actions: {
+          ruleset: "pf2e",
+          items: [
+            { name: "longsword", type: "strike", action_cost: "1",
+              attack_mod: 12, damage: { formula: "1d8+4", types: ["slashing"] },
+              range: { value: 0, units: "feet" } },
+            { name: "Counterspell", type: "reaction", action_cost: "reaction",
+              trigger: "A creature casts a spell." },
+          ],
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    // Strike contributes 2 items (melee + paired weapon);
+    // reaction adds 1 → 3 total
+    expect(bundle.items).toHaveLength(3);
+    expect(bundle.items[0]!.type).toBe("melee");    // strike → PF2e melee Item
+    expect(bundle.items[1]!.type).toBe("weapon");   // strike pair → inventory weapon
+    expect(bundle.items[2]!.type).toBe("action");   // reaction → Foundry action
+  });
+
+  it("converts PF2e stats.items[] strings into equipment Items", () => {
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset: "pf2e",
+          level: 5, ac: 18, hp: 60,
+          saves: { fort: 8, ref: 6, will: 9 },
+          perception: { mod: 9 },
+          ability_mods: { str: 2, dex: 1, con: 2, int: 0, wis: 3, cha: 1 },
+          items: ["staff of evocation", "spellbook", "healing potion"],
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    // Each non-empty string becomes one equipment Item
+    const equipment = bundle.items.filter((it) => it.type === "equipment");
+    expect(equipment).toHaveLength(3);
+    expect(equipment.map((it) => it.name)).toEqual([
+      "staff of evocation",
+      "spellbook",
+      "healing potion",
+    ]);
+  });
+
+  it("dnd5e stats sidecar does NOT trigger carried-items pass", () => {
+    // The dnd5e StatsBlock schema has no `items: string[]` field;
+    // gear lives in the actions sidecar. The carried-items pass
+    // must not fire for non-pf2e rulesets.
+    const payload = makePayload({
+      front_matter: {
+        stats: {
+          ruleset: "dnd5e",
+          ac: 14, hp: 22, cr: "1/4", size: "med",
+          type: { value: "humanoid" },
+          abilities: { str: 10, dex: 12, con: 10, int: 10, wis: 12, cha: 10 },
+          items: ["should-not-appear"],   // ignored because non-pf2e
+        },
+      },
+    });
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    const equipment = bundle.items.filter((it) => it.type === "equipment");
+    expect(equipment).toEqual([]);
+  });
+
+  it("missing stats sidecar yields bundle.ruleset=unknown + biography-only", () => {
+    const payload = makePayload({});   // no stats at all
+    const bundle = buildImportBundle(payload, { campaignId: "c" });
+    expect(bundle.ruleset).toBe("unknown");
+    // System has only the biography slot
+    expect((bundle.actor.system as { details: { biography: unknown } })
+      .details.biography).toBeDefined();
   });
 });

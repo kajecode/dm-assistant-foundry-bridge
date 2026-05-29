@@ -24,6 +24,15 @@ import type {
   ActionsFromPayload,
   StatsFromPayload,
 }                                  from "../dnd5e/types.js";
+import { buildPf2eSystemFields,
+         type Pf2eSystemFields }   from "../pf2e/statsBlock.js";
+import { buildPf2eCarriedItems,
+         buildPf2eItems,
+         type Pf2eItemData }       from "../pf2e/items.js";
+import type {
+  Pf2eStatsActions,
+  Pf2eStatsBlock,
+}                                  from "../pf2e/types.js";
 import { log }                     from "../../lib/log.js";
 
 export const MODULE_ID = "dm-assistant-bridge";
@@ -165,10 +174,20 @@ export interface ImportBundle {
   journal:      JournalImportData | null;     // null when there are no dm_sections
   /** Embedded `Item` documents to create on the actor (bridge#20).
    *  Empty array when the payload lacks `front_matter.actions` or
-   *  when the ruleset isn't dnd5e. The orchestrator persists these
-   *  via `actor.createEmbeddedDocuments("Item", items)` after the
-   *  drop-and-replace cleanup pass. */
-  items:        DnD5eItemData[];
+   *  when the ruleset isn't supported. The orchestrator persists
+   *  these via `actor.createEmbeddedDocuments("Item", items)` after
+   *  the drop-and-replace cleanup pass.
+   *
+   *  Union widened in bridge#48 to accept PF2e items alongside
+   *  dnd5e — Foundry-side `Item.create()` is runtime-typed, so the
+   *  union is descriptive rather than enforced. */
+  items:        (DnD5eItemData | Pf2eItemData)[];
+  /** Ruleset of the underlying sidecar that produced `actor.system`
+   *  and `items` — drives orchestrator behaviour that's
+   *  ruleset-specific (e.g. SRD compendium resolution applies to
+   *  dnd5e items only). `"unknown"` when no recognized stats sidecar
+   *  was found (biography-only path). bridge#48. */
+  ruleset:      "dnd5e" | "pf2e" | "unknown";
   campaignId:   string;
   slug:         string;
   contractVersion?: string;
@@ -181,48 +200,81 @@ export interface BuildOptions {
 
 /**
  * Merge per-ruleset structured fields into the actor's system block.
- * Returns the merged SystemFields. v1 only handles `ruleset: "dnd5e"`;
- * unknown rulesets log a warning + return the biography-only block.
+ * Returns the merged SystemFields. Ruleset dispatch:
+ *  - `dnd5e` → dnd5e stat-block translator (bridge v1)
+ *  - `pf2e`  → PF2e stat-block translator (bridge#48)
+ *  - other   → biography-only fallback with a warning log
+ *
+ * Each translator throws on per-ruleset validation failure; the
+ * try/catch around the dispatch falls back to biography-only so a
+ * malformed sidecar never breaks the import outright.
  */
 function buildSystemFields(
   payload:    FoundryNpcResponse,
   biography:  string,
+  campaignId: string,
 ): SystemFields {
   const baseSystem: SystemFields = {
     details: { biography: { value: biography, public: biography } },
   };
 
-  const rawStats = payload.front_matter.stats as StatsFromPayload | undefined;
+  const rawStats = payload.front_matter.stats as
+    | StatsFromPayload
+    | Pf2eStatsBlock
+    | undefined;
   if (!rawStats || typeof rawStats !== "object") {
     return baseSystem;
   }
-  if (rawStats.ruleset !== "dnd5e") {
-    log.warn(
-      `stats.ruleset="${rawStats.ruleset}" unsupported in v1 — skipping structured fields. ` +
-      `Biography still populates.`,
-    );
-    return baseSystem;
+
+  if (rawStats.ruleset === "dnd5e") {
+    let dnd5e: DnD5eSystemFields;
+    try {
+      dnd5e = buildDnD5eSystemFields(rawStats as StatsFromPayload);
+    } catch (e) {
+      log.warn("dnd5e stat-block translation failed; biography-only import", e);
+      return baseSystem;
+    }
+    // Merge: dnd5e structured fields plus the biography under
+    // details. details.* is the only sub-object we shallow-merge —
+    // every other top-level key from dnd5e (attributes / abilities
+    // / traits) lands directly on the system root.
+    return {
+      ...dnd5e,
+      details: {
+        ...dnd5e.details,
+        biography: baseSystem.details.biography,
+      },
+    } as SystemFields;
   }
 
-  let dnd5e: DnD5eSystemFields;
-  try {
-    dnd5e = buildDnD5eSystemFields(rawStats);
-  } catch (e) {
-    log.warn("dnd5e stat-block translation failed; biography-only import", e);
-    return baseSystem;
+  if (rawStats.ruleset === "pf2e") {
+    let pf2e: Pf2eSystemFields;
+    try {
+      pf2e = buildPf2eSystemFields(rawStats as Pf2eStatsBlock, campaignId);
+    } catch (e) {
+      log.warn("pf2e stat-block translation failed; biography-only import", e);
+      return baseSystem;
+    }
+    // PF2e stores biography at `system.details.publicNotes`
+    // (HTML, sheet Notes tab) — NOT under `details.biography`.
+    // We keep the base biography in details.biography for parity
+    // with the SystemFields shape but ALSO route it into
+    // publicNotes so the PF2e sheet renders it.
+    return {
+      ...pf2e,
+      details: {
+        ...pf2e.details,
+        biography:   baseSystem.details.biography,
+        publicNotes: biography,
+      },
+    } as SystemFields;
   }
 
-  // Merge: dnd5e structured fields plus the biography under details.
-  // details.* is the only sub-object we shallow-merge — every other
-  // top-level key from dnd5e (attributes / abilities / traits) lands
-  // directly on the system root.
-  return {
-    ...dnd5e,
-    details: {
-      ...dnd5e.details,
-      biography: baseSystem.details.biography,
-    },
-  } as SystemFields;
+  log.warn(
+    `stats.ruleset="${rawStats.ruleset}" unsupported — skipping structured fields. ` +
+    `Biography still populates.`,
+  );
+  return baseSystem;
 }
 
 
@@ -255,7 +307,7 @@ export function buildImportBundle(
     name: payload.display_name || payload.name || payload.slug,
     type: "npc",
     img:  null,    // orchestrator overwrites after FilePicker upload
-    system: buildSystemFields(payload, biography),
+    system: buildSystemFields(payload, biography, opts.campaignId),
     prototypeToken: {
       name:        payload.display_name || payload.name || payload.slug,
       texture:     { src: null },
@@ -291,17 +343,42 @@ export function buildImportBundle(
   // Translates `front_matter.actions.items[]` into Foundry Item
   // documents for the actor. Skipped when:
   //   - the payload doesn't include the field (older dm-assistant)
-  //   - `actions.ruleset` isn't dnd5e (PF2e ships its own
-  //     translator in S12)
+  //   - `actions.ruleset` is unsupported (currently dnd5e + pf2e)
   //   - `actions.items` is empty
   // Failures degrade to biography-only without surfacing — same
   // policy as the stats-block translator.
   const items = buildActorItems(payload, actor.name);
 
+  // PF2e carried-items pass — bridge#48 follow-up. The PF2e stats
+  // sidecar carries a `items: string[]` list (free-text carried
+  // gear) that's separate from the actions sidecar. Convert each
+  // string into a bare PF2e equipment Item so the actor's
+  // Inventory tab renders. dnd5e doesn't have this concept (gear
+  // is already in the actions sidecar as type: equipment), so the
+  // pass-through is pf2e-only.
+  const rawStatsForItems = payload.front_matter.stats as
+    | { ruleset?: string; items?: string[] }
+    | undefined;
+  if (rawStatsForItems?.ruleset === "pf2e" && Array.isArray(rawStatsForItems.items)) {
+    items.push(...buildPf2eCarriedItems(rawStatsForItems.items, { actorName: actor.name }));
+  }
+
+  // Ruleset propagation (bridge#48). The orchestrator branches on
+  // this so dnd5e items go through SRD compendium resolution but
+  // PF2e items don't (they already carry full mechanical data
+  // from the dm-a extractor). "unknown" when biography-only fall-
+  // through fires.
+  const rawStats = payload.front_matter.stats as { ruleset?: string } | undefined;
+  const ruleset: ImportBundle["ruleset"] =
+    rawStats?.ruleset === "dnd5e" ? "dnd5e"
+    : rawStats?.ruleset === "pf2e" ? "pf2e"
+    : "unknown";
+
   return {
     actor,
     journal,
     items,
+    ruleset,
     campaignId:      opts.campaignId,
     slug:            payload.slug,
     contractVersion: opts.contractVersion,
@@ -309,27 +386,56 @@ export function buildImportBundle(
 }
 
 
-/** Run the dnd5e items translator against the payload's
- *  `front_matter.actions` field. Returns an empty array on any
- *  error path so the import still proceeds biography-only. */
+/** Run the appropriate items translator against the payload's
+ *  `front_matter.actions` field. Ruleset dispatch:
+ *   - `dnd5e` → dnd5e items translator
+ *   - `pf2e`  → PF2e items translator (bridge#48)
+ *   - other   → empty array with a warning
+ *
+ * Returns an empty array on any error path so the import still
+ * proceeds biography-only. */
 function buildActorItems(
   payload:   FoundryActorResponse,
   actorName: string,
-): DnD5eItemData[] {
-  const rawActions = payload.front_matter.actions as ActionsFromPayload | undefined;
+): (DnD5eItemData | Pf2eItemData)[] {
+  const rawActions = payload.front_matter.actions as
+    | ActionsFromPayload
+    | Pf2eStatsActions
+    | undefined;
   if (!rawActions || typeof rawActions !== "object") return [];
   if (!Array.isArray(rawActions.items) || rawActions.items.length === 0) return [];
-  if (rawActions.ruleset !== "dnd5e") {
-    log.warn(
-      `actions.ruleset="${rawActions.ruleset}" unsupported in v1 — skipping embedded items. ` +
-      `Biography + stats still populate.`,
-    );
-    return [];
+
+  if (rawActions.ruleset === "dnd5e") {
+    try {
+      return buildDnD5eItems(rawActions as ActionsFromPayload, { actorName });
+    } catch (e) {
+      log.warn("dnd5e items translation failed; importing without embedded items", e);
+      return [];
+    }
   }
-  try {
-    return buildDnD5eItems(rawActions, { actorName });
-  } catch (e) {
-    log.warn("dnd5e items translation failed; importing without embedded items", e);
-    return [];
+
+  if (rawActions.ruleset === "pf2e") {
+    try {
+      // Phase 2 (#48): thread `stats.spellcasting` (DC + attack +
+      // tradition + style + focus_points) into the items builder so
+      // it can emit SpellcastingEntry parents and link each spell to
+      // its parent via `system.location.value`.
+      const rawStatsForSpells = payload.front_matter.stats as
+        | { ruleset?: string; spellcasting?: unknown }
+        | undefined;
+      const spellcasting = rawStatsForSpells?.ruleset === "pf2e"
+        ? (rawStatsForSpells.spellcasting as Parameters<typeof buildPf2eItems>[1]["spellcasting"])
+        : undefined;
+      return buildPf2eItems(rawActions as Pf2eStatsActions, { actorName, spellcasting });
+    } catch (e) {
+      log.warn("pf2e items translation failed; importing without embedded items", e);
+      return [];
+    }
   }
+
+  log.warn(
+    `actions.ruleset="${rawActions.ruleset}" unsupported — skipping embedded items. ` +
+    `Biography + stats still populate.`,
+  );
+  return [];
 }

@@ -38,6 +38,9 @@ import {
 } from "../foundry/documents.js";
 import { resolveActorFolderId, resolveDmNotesFolderId } from "../foundry/folders.js";
 import { resolveItemsAgainstCompendiums } from "../foundry/compendiumResolve.js";
+import { resolvePf2eItemsAgainstSrd }     from "../foundry/pf2eSrdResolve.js";
+import type { DnD5eItemData }              from "../translators/dnd5e/items.js";
+import type { Pf2eItemData }               from "../translators/pf2e/items.js";
 import { uploadToFoundry } from "../foundry/upload.js";
 import { log } from "../lib/log.js";
 
@@ -127,12 +130,35 @@ export async function importActor(opts: ImportActorOptions): Promise<ImportActor
   // off by default via `itemCompendiums`) → LLM stub. Foundry-runtime
   // step, so it runs here in the orchestrator, not in the pure
   // translator. Never throws — a miss degrades to the stub.
-  const resolvedItems  = await resolveItemsAgainstCompendiums(bundle.items, {
-    baseUrl:    opts.baseUrl,
-    apiKey:     opts.apiKey,
-    timeoutMs:  opts.timeoutMs,
-    campaignId: opts.campaignId,
-  });
+  //
+  // Ruleset branches:
+  //   - dnd5e → dnd5e SRD resolver (#32, gated by itemCompendiums)
+  //   - pf2e  → PF2e SRD resolver (#48 Phase 3) — hydrates spell /
+  //             weapon / equipment / consumable shells from
+  //             `pf2e.spells-srd` + `pf2e.equipment-srd`. PF2e shells
+  //             carry the bare names + types the dm-a extractor
+  //             produces; the SRD pack supplies description, damage,
+  //             range, save, heightening, traits.
+  //   - other → pass through (biography-only fallthrough already
+  //             produced an empty items list upstream)
+  let resolvedItems: typeof bundle.items;
+  if (bundle.ruleset === "dnd5e") {
+    resolvedItems = await resolveItemsAgainstCompendiums(
+      bundle.items as DnD5eItemData[],
+      {
+        baseUrl:    opts.baseUrl,
+        apiKey:     opts.apiKey,
+        timeoutMs:  opts.timeoutMs,
+        campaignId: opts.campaignId,
+      },
+    );
+  } else if (bundle.ruleset === "pf2e") {
+    resolvedItems = await resolvePf2eItemsAgainstSrd(
+      bundle.items as Pf2eItemData[],
+    );
+  } else {
+    resolvedItems = bundle.items;
+  }
   const actorResult     = await createOrUpdateActor(actorWithImages, resolvedItems);
 
   let journalResult: PersistResult | "skipped" | "deleted";

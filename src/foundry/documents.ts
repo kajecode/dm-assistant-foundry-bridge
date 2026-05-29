@@ -13,6 +13,7 @@
 import type { ActorImportData, FlagKind, JournalImportData } from "../translators/common/buildActorData.js";
 import { MODULE_ID, flagKindFor } from "../translators/common/buildActorData.js";
 import type { DnD5eItemData } from "../translators/dnd5e/items.js";
+import type { Pf2eItemData }  from "../translators/pf2e/items.js";
 import { ITEM_SOURCE_MARKER } from "../translators/dnd5e/items.js";
 import type { ActorKind } from "../api/types.js";
 import { log } from "../lib/log.js";
@@ -39,7 +40,7 @@ interface FoundryActorLike extends FoundryDocLike {
     contents?: FoundryItemLike[];
   };
   deleteEmbeddedDocuments: (type: string, ids: string[]) => Promise<unknown>;
-  createEmbeddedDocuments: (type: string, data: unknown[]) => Promise<unknown>;
+  createEmbeddedDocuments: (type: string, data: unknown[], opts?: { keepId?: boolean }) => Promise<unknown>;
 }
 
 interface FoundryEmbeddedPage {
@@ -56,7 +57,7 @@ interface FoundryJournalLike extends FoundryDocLike {
     size?:      number;
   };
   deleteEmbeddedDocuments: (type: string, ids: string[]) => Promise<unknown>;
-  createEmbeddedDocuments: (type: string, data: unknown[]) => Promise<unknown>;
+  createEmbeddedDocuments: (type: string, data: unknown[], opts?: { keepId?: boolean }) => Promise<unknown>;
 }
 
 interface FoundryActorClass {
@@ -130,7 +131,7 @@ function matchesSlug(d: FoundryDocLike, slug: string, campaignId: string, kind: 
  */
 export async function createOrUpdateActor(
   actor: ActorImportData,
-  items: DnD5eItemData[] = [],
+  items: (DnD5eItemData | Pf2eItemData)[] = [],
 ): Promise<PersistResult> {
   const slug       = actor.flags[MODULE_ID].slug;
   const campaignId = actor.flags[MODULE_ID].campaign_id;
@@ -147,7 +148,12 @@ export async function createOrUpdateActor(
   }
   const created = await Actor.create(actor as unknown as Record<string, unknown>);
   if (created && items.length > 0) {
-    await created.createEmbeddedDocuments("Item", items);
+    // `keepId: true` — the PF2e translator pre-mints `_id` on
+    // SpellcastingEntry parents and their child spells so each
+    // spell's `system.location.value` resolves to its parent entry
+    // (#48 Phase 2). Without keepId, Foundry regenerates _ids on
+    // create and the cross-references silently dangle.
+    await created.createEmbeddedDocuments("Item", items, { keepId: true });
   }
   log.info("actor created", flagKind, slug, created?.uuid, `(${items.length} items)`);
   return "created";
@@ -170,7 +176,7 @@ export async function createOrUpdateActor(
  */
 async function syncEmbeddedItems(
   actor: FoundryActorLike,
-  items: DnD5eItemData[],
+  items: (DnD5eItemData | Pf2eItemData)[],
   slug:  string,
 ): Promise<void> {
   const existing = actor.items.contents ?? [];
@@ -183,7 +189,9 @@ async function syncEmbeddedItems(
     log.debug("items: deleted", bridgeMarkedIds.length, "bridge-marked items for", slug);
   }
   if (items.length > 0) {
-    await actor.createEmbeddedDocuments("Item", items);
+    // `keepId: true` — see createOrUpdateActor for rationale (#48
+    // Phase 2 SpellcastingEntry cross-references).
+    await actor.createEmbeddedDocuments("Item", items, { keepId: true });
     log.debug("items: created", items.length, "items for", slug);
   }
 }
