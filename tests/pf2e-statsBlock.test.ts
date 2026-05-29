@@ -102,12 +102,16 @@ describe("buildPf2eSystemFields — happy path (Eldrin)", () => {
     expect(system.abilities.int.mod).toBe(5);
   });
 
-  it("propagates creature traits + size (no system.details.traits dup)", () => {
+  it("propagates creature traits + size code (PF2e uses two-letter codes)", () => {
     expect(system.details.creatureType).toBe("Humanoid");
-    expect(system.traits.size.value)   .toBe("medium");
+    // PF2e size codes: tiny / sm / med / lg / huge / grg.
+    // Sending the full word "medium" silently fell back to TINY
+    // display in earlier smokes; this test pins the conversion.
+    expect(system.traits.size.value)   .toBe("med");
     expect(system.traits.value)        .toEqual(["Elf", "Humanoid", "Wizard"]);
     expect(system.traits.otherTags)    .toEqual([]);
-    expect(system.traits.rarity)       .toBe("common");
+    // dm-a NPCs are operator-generated, not published content.
+    expect(system.traits.rarity)       .toBe("unique");
   });
 
   it("maps speed.walk to base + other modes to otherSpeeds", () => {
@@ -151,6 +155,21 @@ describe("buildPf2eSystemFields — happy path (Eldrin)", () => {
   it("sets initiative.statistic to perception (NPC default)", () => {
     expect(system.initiative.statistic).toBe("perception");
   });
+
+  it("emits a publication block derived from campaignId", () => {
+    const stats = _eldrin();
+    const sys = buildPf2eSystemFields(stats, "golarian-revisted");
+    expect(sys.details.publication.title)   .toBe("DM Assistant: Golarian Revisted");
+    expect(sys.details.publication.authors) .toBe("Karlan Talkington");
+    expect(sys.details.publication.license) .toBe("ORC");
+    expect(sys.details.publication.remaster).toBe(true);
+  });
+
+  it("falls back to a sensible publication title when campaignId is blank", () => {
+    const stats = _eldrin();
+    const sys = buildPf2eSystemFields(stats, "");
+    expect(sys.details.publication.title).toBe("DM Assistant: ");
+  });
 });
 
 
@@ -174,11 +193,28 @@ describe("buildPf2eSystemFields — defaults", () => {
     expect(system.perception.senses)  .toEqual([]);
   });
 
-  it("missing size defaults to medium", () => {
+  it("missing size defaults to medium (encoded as 'med')", () => {
     const stats = _eldrin();
     stats.size = undefined;
     const system = buildPf2eSystemFields(stats);
-    expect(system.traits.size.value).toBe("medium");
+    expect(system.traits.size.value).toBe("med");
+  });
+
+  it("maps each upstream size word to its PF2e two-letter code", () => {
+    const cases: { input: NonNullable<ReturnType<typeof _eldrin>["size"]>; expected: string }[] = [
+      { input: "tiny",       expected: "tiny" },
+      { input: "small",      expected: "sm" },
+      { input: "medium",     expected: "med" },
+      { input: "large",      expected: "lg" },
+      { input: "huge",       expected: "huge" },
+      { input: "gargantuan", expected: "grg" },
+    ];
+    for (const c of cases) {
+      const stats = _eldrin();
+      stats.size = c.input;
+      const system = buildPf2eSystemFields(stats);
+      expect(system.traits.size.value).toBe(c.expected);
+    }
   });
 
   it("empty traits list is preserved", () => {

@@ -418,9 +418,12 @@ describe("buildImportBundle — ruleset dispatch (bridge#48)", () => {
       },
     });
     const bundle = buildImportBundle(payload, { campaignId: "c" });
-    expect(bundle.items).toHaveLength(2);
+    // Strike contributes 2 items (melee + paired weapon);
+    // reaction adds 1 → 3 total
+    expect(bundle.items).toHaveLength(3);
     expect(bundle.items[0]!.type).toBe("melee");    // strike → PF2e melee Item
-    expect(bundle.items[1]!.type).toBe("action");   // reaction → Foundry action
+    expect(bundle.items[1]!.type).toBe("weapon");   // strike pair → inventory weapon
+    expect(bundle.items[2]!.type).toBe("action");   // reaction → Foundry action
   });
 
   it("converts PF2e stats.items[] strings into equipment Items", () => {

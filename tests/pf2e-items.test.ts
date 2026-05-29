@@ -106,10 +106,16 @@ function _opts() {
 describe("buildPf2eItems — strike", () => {
   const items = buildPf2eItems(_strike(), _opts());
 
-  it("maps to Foundry pf2e Item.type=melee with decorated name", () => {
-    expect(items).toHaveLength(1);
+  it("emits a paired (melee + weapon) Item per strike", () => {
+    // bridge#48 smoke fix: NPCs with strikes also get a `weapon`
+    // Item so the carried weapon shows in the Inventory tab's
+    // Weapons & Shields section. melee Item rolls the attack;
+    // weapon Item handles inventory.
+    expect(items).toHaveLength(2);
     expect(items[0]!.type).toBe("melee");
     expect(items[0]!.name).toBe("longsword (Eldrin Galanodel)");
+    expect(items[1]!.type).toBe("weapon");
+    expect(items[1]!.name).toBe("longsword");
   });
 
   it("populates attack_mod as system.bonus.value", () => {
@@ -125,13 +131,17 @@ describe("buildPf2eItems — strike", () => {
     expect(damageRolls[0]!.category)   .toBeNull();
   });
 
-  it("melee strikes have range.increment=null", () => {
-    const sys = items[0]!.system as { range: { increment: number | null } };
-    expect(sys.range.increment).toBeNull();
+  it("melee strikes OMIT the range block entirely", () => {
+    // PF2e v6.x interprets ANY present range block (even with
+    // null increment) as a ranged strike. Smoke confirmed melee
+    // strikes were labelled "ranged" when we sent {increment: null}.
+    const sys = items[0]!.system as Record<string, unknown>;
+    expect(sys.range).toBeUndefined();
   });
 
-  it("ranged strikes set range.increment", () => {
+  it("ranged strikes include the range block with increment set", () => {
     const ranged = buildPf2eItems(_rangedStrike(), _opts());
+    // items[0] is the melee Item; items[1] is the paired weapon
     const sys = ranged[0]!.system as { range: { increment: number | null } };
     expect(sys.range.increment).toBe(100);
   });
@@ -268,7 +278,9 @@ describe("buildPf2eItems — defence", () => {
   it("emits source flag on every translated item", () => {
     const all = [..._strike().items, ..._focusSpell().items, ..._reaction().items];
     const items = buildPf2eItems({ ruleset: "pf2e", items: all }, _opts());
-    expect(items.length).toBe(3);
+    // Strike contributes 2 items (melee + paired weapon); focus
+    // spell + reaction contribute 1 each → 4 total.
+    expect(items.length).toBe(4);
     for (const it of items) {
       expect((it as Pf2eItemData).flags[MODULE_ID].source).toBe(ITEM_SOURCE_MARKER);
     }

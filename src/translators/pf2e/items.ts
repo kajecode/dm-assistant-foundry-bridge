@@ -72,11 +72,14 @@ export const ITEM_SOURCE_MARKER = "dm-assistant";
 /** Foundry pf2e Item type discriminator. PF2e NPCs (Actor.type=npc)
  *  embed Item.type=`melee` for both melee AND ranged natural attacks
  *  (the in-item `system.weaponType.value` is the discriminator
- *  inside) — NOT `weapon`, which is the PC-only carried-gear type.
+ *  inside). Item.type=`weapon` is the carried-gear sibling — bridge
+ *  emits a paired `weapon` Item alongside each `melee` strike so
+ *  the NPC's Inventory tab shows the weapon under "Weapons & Shields".
  *  Item.type=`action` covers granted abilities / reactions /
  *  activities — NOT `feat`, which is PC-only. */
 export type FoundryPf2eItemType =
   | "melee"
+  | "weapon"
   | "spell"
   | "action"
   | "equipment"
@@ -131,7 +134,97 @@ export function buildPf2eItems(
   opts:    BuildItemsOptions,
 ): Pf2eItemData[] {
   if (actions.ruleset !== "pf2e") return [];
-  return actions.items.map((item) => translateItem(item, opts));
+  const out: Pf2eItemData[] = [];
+  for (const item of actions.items) {
+    out.push(translateItem(item, opts));
+    // For strikes, ALSO emit a paired weapon Item so the carried
+    // weapon shows up in the Inventory tab's "Weapons & Shields"
+    // section. The `melee` Item handles the Strikes section
+    // (the rollable attack); the `weapon` Item handles inventory
+    // visibility. PF2e bestiary NPCs that wield real weapons often
+    // have this pair; natural attacks (claws, bites) wouldn't, but
+    // the cost of an unwanted weapon entry for a natural-attack
+    // case is low and the operator can delete it.
+    if (item.type === "strike") {
+      out.push(_buildPairedWeaponItem(item, opts));
+    }
+  }
+  return out;
+}
+
+
+/** Companion weapon Item for a strike — distinct from the `melee`
+ *  Item the strike produces. The `weapon` Item carries inventory
+ *  semantics (bulk, price, quantity, equipped state) but does NOT
+ *  roll the attack; the `melee` sibling does that. */
+function _buildPairedWeaponItem(
+  item: Pf2eActionItem,
+  _opts: BuildItemsOptions,
+): Pf2eItemData {
+  const damage     = item.damage ?? null;
+  const formula    = damage?.formula ?? "";
+  const damageType = damage?.types?.[0] ?? "bludgeoning";
+  const isRanged   = _isRangedStrike(item);
+  const traits     = item.traits ?? [];
+
+  // PF2e weapon damage shape (different from melee Item's
+  // damageRolls). Best-effort split of "1d6-1" into dice/die/modifier.
+  const diceMatch = formula.match(/^(\d+)d(\d+)(?:([+-]\d+))?/);
+  const dice      = diceMatch?.[1] ? Number.parseInt(diceMatch[1], 10) : 1;
+  const die       = diceMatch?.[2] ? `d${diceMatch[2]}`                : "d6";
+
+  return {
+    name: item.name,
+    type: "weapon",
+    system: {
+      description: { value: "", gm: "" },
+      traits: {
+        value:        traits,
+        otherTags:    [],
+        rarity:       "unique",
+      },
+      damage: {
+        dice,
+        die,
+        damageType,
+        // PF2e weapon `damage.modifier` is for the weapon's base
+        // bonus; leave 0 — the bridge can't reliably split prose
+        // damage like "1d6-1" into dice + Strength bonus.
+        modifier: 0,
+      },
+      bonus:       { value: 0 },
+      bonusDamage: { value: 0 },
+      splashDamage:{ value: 0 },
+      group:       isRanged ? "bow" : "club",
+      category:    "simple",
+      hands:       isRanged ? "1" : "1",
+      reload:      { value: "" },
+      range:       isRanged ? 30 : null,
+      MAP:         { value: "" },
+      runes:       { potency: 0, striking: 0, property: [] },
+      preciousMaterial: { value: null },
+      property1:   { value: "" },
+      property2:   { value: "" },
+      property3:   { value: "" },
+      property4:   { value: "" },
+      // PhysicalItem fields
+      usage:       { value: isRanged ? "held-in-two-hands" : "held-in-one-hand" },
+      bulk:        { value: 1 },
+      quantity:    1,
+      price:       { value: { gp: 0 } },
+      weight:      { value: 0 },
+      equipped:    { carryType: "held", handsHeld: 1, inSlot: true },
+    },
+    flags: {
+      [MODULE_ID]: {
+        slug:        `${slugifyItemName(item.name)}-weapon`,
+        source:      ITEM_SOURCE_MARKER,
+        origin_name: item.name,
+        compendium_source: null,
+        object_slug:       null,
+      },
+    },
+  };
 }
 
 
@@ -391,7 +484,12 @@ function _buildStrikeSystem(
   const rangeIncrement = range?.increment ?? range?.value ?? 0;
   const isRanged       = _isRangedStrike(item);
 
-  return {
+  // PF2e v6.x interprets a present `range` block (even with null
+  // increment) as a RANGED strike — the sheet's Strikes section
+  // labels it ranged and routes the attack through the ranged-
+  // attack path. Melee strikes must OMIT the range block entirely
+  // (not send {increment: null}); only ranged strikes carry it.
+  const baseSystem: Record<string, unknown> = {
     description:    { value: description, gm: "" },
     traits: {
       value:        traits,
@@ -402,11 +500,14 @@ function _buildStrikeSystem(
     damageRolls,
     attackEffects:  { value: [] },
     subjectToMAP:   true,
-    range: {
-      increment: isRanged ? rangeIncrement : null,
-      max:       null,
-    },
   };
+  if (isRanged) {
+    baseSystem.range = {
+      increment: rangeIncrement || null,
+      max:       null,
+    };
+  }
+  return baseSystem;
 }
 
 

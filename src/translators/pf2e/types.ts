@@ -93,10 +93,18 @@ export interface Pf2eSkill {
   modifier: number;
 }
 
-/** PF2e creature sizes — lowercased to match the wire form (the
- *  upstream Python `Literal[...]` is lowercase too). */
+/** PF2e creature sizes — upstream dm-assistant uses full words, the
+ *  bridge translator maps to PF2e's two-letter codes per
+ *  `~/git/pf2e/src/module/actor/data/size.ts` (`tiny`, `sm`, `med`,
+ *  `lg`, `huge`, `grg`). */
 export type Pf2eSize =
   | "tiny" | "small" | "medium" | "large" | "huge" | "gargantuan";
+
+/** PF2e canonical size codes — what the Foundry PF2e sheet
+ *  actually renders. Mismatched values silently fall back to
+ *  TINY display, which is why earlier smokes saw size labelled
+ *  TINY even when the upstream sent "medium". */
+export type Pf2eFoundrySize = "tiny" | "sm" | "med" | "lg" | "huge" | "grg";
 
 /** Top-level PF2e stats sidecar shape. */
 export interface Pf2eStatsBlock {

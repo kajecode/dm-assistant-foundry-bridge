@@ -212,6 +212,7 @@ export interface BuildOptions {
 function buildSystemFields(
   payload:    FoundryNpcResponse,
   biography:  string,
+  campaignId: string,
 ): SystemFields {
   const baseSystem: SystemFields = {
     details: { biography: { value: biography, public: biography } },
@@ -249,7 +250,7 @@ function buildSystemFields(
   if (rawStats.ruleset === "pf2e") {
     let pf2e: Pf2eSystemFields;
     try {
-      pf2e = buildPf2eSystemFields(rawStats as Pf2eStatsBlock);
+      pf2e = buildPf2eSystemFields(rawStats as Pf2eStatsBlock, campaignId);
     } catch (e) {
       log.warn("pf2e stat-block translation failed; biography-only import", e);
       return baseSystem;
@@ -306,7 +307,7 @@ export function buildImportBundle(
     name: payload.display_name || payload.name || payload.slug,
     type: "npc",
     img:  null,    // orchestrator overwrites after FilePicker upload
-    system: buildSystemFields(payload, biography),
+    system: buildSystemFields(payload, biography, opts.campaignId),
     prototypeToken: {
       name:        payload.display_name || payload.name || payload.slug,
       texture:     { src: null },

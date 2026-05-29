@@ -40,6 +40,7 @@
 
 import type {
   Pf2eAbilityMods,
+  Pf2eFoundrySize,
   Pf2ePerception,
   Pf2eProficiencyRank,
   Pf2eSize,
@@ -71,6 +72,18 @@ import type {
  *  field is populated; the PF2e migration runner runs schema-version
  *  upgrades on missing required fields, which is what caused the
  *  smoke-time noise + dropped items. */
+/** PF2e publication metadata block — `system.details.publication`
+ *  on actors and `system.publication` on items. Renders in the
+ *  Notes tab's Publication section. dm-assistant defaults are
+ *  baked in below; a future bridge setting can override. */
+export interface Pf2ePublication {
+  title:    string;
+  authors:  string;
+  license:  "OGL" | "ORC";
+  remaster: boolean;
+}
+
+
 export interface Pf2eSystemFields {
   details: {
     level:        { value: number };
@@ -83,6 +96,7 @@ export interface Pf2eSystemFields {
      *  detail field. The PF2e sheet ignores this; keeping it lets
      *  bridge tests assert the round-trip. */
     creatureType: string;
+    publication:  Pf2ePublication;
   };
   attributes: {
     ac:           { value: number; details: string };
@@ -131,7 +145,7 @@ export interface Pf2eSystemFields {
     value:     string[];
     rarity:    string;
     otherTags: string[];
-    size:      { value: Pf2eSize };
+    size:      { value: Pf2eFoundrySize };
   };
   /** NPC skills keyed by skill slug. PF2e v6.x:
    *    - `base`: canonical modifier (override source)
@@ -161,6 +175,26 @@ const _RANK_TO_INT: Record<Pf2eProficiencyRank, number> = {
 function _rankInt(rank: Pf2eProficiencyRank | undefined): number {
   if (!rank) return 1;            // trained default — Foundry pf2e treats unset as "trained"
   return _RANK_TO_INT[rank];
+}
+
+
+/** Map the upstream `Pf2eSize` (full words like "medium") to the
+ *  PF2e canonical two-letter code the Foundry sheet renders. The
+ *  PF2e sheet silently falls back to TINY display when given an
+ *  unknown size string — that's the bug earlier smokes hit when
+ *  we sent "medium" instead of "med". */
+const _SIZE_MAP: Record<Pf2eSize, Pf2eFoundrySize> = {
+  tiny:       "tiny",
+  small:      "sm",
+  medium:     "med",
+  large:      "lg",
+  huge:       "huge",
+  gargantuan: "grg",
+};
+
+
+function _sizeCode(size: Pf2eSize | undefined): Pf2eFoundrySize {
+  return _SIZE_MAP[size ?? "medium"];
 }
 
 
@@ -283,7 +317,35 @@ function _skillKey(name: string): string {
 // ─── Main builder ──────────────────────────────────────────────────────────
 
 
-export function buildPf2eSystemFields(stats: Pf2eStatsBlock): Pf2eSystemFields {
+/** Convert a campaign slug (`golarian-revisted`) to a title-cased
+ *  display name (`Golarian Revisted`) for the publication block. */
+function _campaignDisplayName(campaignId: string): string {
+  return campaignId
+    .split(/[-_]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+
+/** Build the publication block. Bridge#48 follow-up: hardcoded
+ *  defaults (authors / license / remaster) — a future bridge
+ *  setting will let operators override per their workflow. The
+ *  title is derived from the campaign ID. */
+export function buildPf2ePublication(campaignId: string): Pf2ePublication {
+  return {
+    title:    `DM Assistant: ${_campaignDisplayName(campaignId)}`,
+    authors:  "Karlan Talkington",
+    license:  "ORC",
+    remaster: true,
+  };
+}
+
+
+export function buildPf2eSystemFields(
+  stats:      Pf2eStatsBlock,
+  campaignId: string = "",
+): Pf2eSystemFields {
   if (stats.ruleset !== "pf2e") {
     throw new Error(`buildPf2eSystemFields called with ruleset="${stats.ruleset}"`);
   }
@@ -340,6 +402,7 @@ export function buildPf2eSystemFields(stats: Pf2eStatsBlock): Pf2eSystemFields {
         details: stats.languages_custom ?? "",
       },
       creatureType: stats.creature_type ?? "Humanoid",
+      publication:  buildPf2ePublication(campaignId),
     },
     attributes: {
       ac:         { value: stats.ac, details: "" },
@@ -382,9 +445,13 @@ export function buildPf2eSystemFields(stats: Pf2eStatsBlock): Pf2eSystemFields {
     },
     traits: {
       value:     traits,
-      rarity:    "common",
+      // PF2e rarity vocabulary: common / uncommon / rare / unique.
+      // dm-assistant NPCs are operator-generated narrative content
+      // — `unique` flags them as bespoke (not from a published
+      // sourcebook), which is the closest semantic match.
+      rarity:    "unique",
       otherTags: [],
-      size:      { value: stats.size ?? "medium" },
+      size:      { value: _sizeCode(stats.size) },
     },
     skills: skillEntries,
     resources: {
