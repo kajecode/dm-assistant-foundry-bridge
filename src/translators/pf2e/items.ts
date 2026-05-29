@@ -58,7 +58,9 @@ import { MODULE_ID }      from "../common/buildActorData.js";
 import type {
   Pf2eActionItem,
   Pf2eActionItemType,
+  Pf2eSpellcasting,
   Pf2eStatsActions,
+  Pf2eTradition,
 } from "./types.js";
 
 
@@ -76,11 +78,15 @@ export const ITEM_SOURCE_MARKER = "dm-assistant";
  *  emits a paired `weapon` Item alongside each `melee` strike so
  *  the NPC's Inventory tab shows the weapon under "Weapons & Shields".
  *  Item.type=`action` covers granted abilities / reactions /
- *  activities — NOT `feat`, which is PC-only. */
+ *  activities — NOT `feat`, which is PC-only.
+ *  `spellcastingEntry` is the parent Item that hosts spell lists on
+ *  the Spells tab; spells link to it via `system.location.value` (#48
+ *  Phase 2). */
 export type FoundryPf2eItemType =
   | "melee"
   | "weapon"
   | "spell"
+  | "spellcastingEntry"
   | "action"
   | "equipment"
   | "consumable";
@@ -88,8 +94,14 @@ export type FoundryPf2eItemType =
 
 /** Foundry `Item` document data shape produced by this translator.
  *  System slot is `Record<string, unknown>` because PF2e's Item
- *  system schemas are polyglot across the Item types. */
+ *  system schemas are polyglot across the Item types.
+ *  `_id` is optional — set when the translator needs the Item to be
+ *  referenced by another Item (e.g. a spell's `system.location.value`
+ *  pointing at its parent SpellcastingEntry's `_id`). Foundry
+ *  `createEmbeddedDocuments` respects pre-set `_id` so long as it's
+ *  a valid 16-char alphanumeric string. */
 export interface Pf2eItemData {
+  _id?:  string;
   name:  string;
   type:  FoundryPf2eItemType;
   img?:  string;
@@ -114,6 +126,12 @@ export interface BuildItemsOptions {
    *  names with the suffix `${actor.name}` — matches the Foundry
    *  PF2e compendium convention. */
   actorName: string;
+
+  /** Actor-level spellcasting summary from the stats sidecar (#48
+   *  Phase 2). When present and the actions sidecar contains spell
+   *  items, the translator emits SpellcastingEntry Items and links
+   *  each spell to its parent entry via `system.location.value`. */
+  spellcasting?: Pf2eSpellcasting;
 }
 
 
@@ -128,15 +146,43 @@ export interface BuildItemsOptions {
  *   - `actions.ruleset` isn't `"pf2e"` (defence — caller has already
  *     dispatched on ruleset, but we double-check at the boundary)
  *   - `actions.items` is empty
+ *
+ * Phase 2 (#48): when the payload contains spells AND the caller
+ * threaded `opts.spellcasting` from the stats sidecar, the output is
+ * prepended with up to two `spellcastingEntry` Items — one tradition
+ * entry (prepared/spontaneous/innate) and one focus entry — and each
+ * spell Item's `system.location.value` is set to the matching entry's
+ * pre-minted `_id`. Without these entries Foundry's Spells tab
+ * renders empty even when spell Items embed cleanly.
  */
 export function buildPf2eItems(
   actions: Pf2eStatsActions,
   opts:    BuildItemsOptions,
 ): Pf2eItemData[] {
   if (actions.ruleset !== "pf2e") return [];
-  const out: Pf2eItemData[] = [];
+
+  // Phase-1 pass: assign a pre-minted Foundry _id to every spell item
+  // (and remember which dm-a action it came from) so we can build the
+  // SpellcastingEntries' `slots.slotN.prepared` arrays AND the
+  // spells' `system.location.value` references against the same IDs.
+  // Non-spell items get IDs minted lazily inside translateItem.
+  const spellIdMap = new Map<Pf2eActionItem, string>();
   for (const item of actions.items) {
-    out.push(translateItem(item, opts));
+    if (item.type === "spell" || item.type === "focus_spell") {
+      spellIdMap.set(item, _randomFoundryId());
+    }
+  }
+
+  // Build (up to two) SpellcastingEntry Items from the stats
+  // spellcasting summary + the per-spell items. Entries are emitted
+  // FIRST so the Foundry sheet's Spells tab finds its parents before
+  // resolving child-spell links.
+  const entries = _buildSpellcastingEntries(actions.items, spellIdMap, opts);
+  const out: Pf2eItemData[] = [...entries];
+
+  for (const item of actions.items) {
+    const translated = translateItem(item, opts, spellIdMap, entries);
+    out.push(translated);
     // For strikes, ALSO emit a paired weapon Item so the carried
     // weapon shows up in the Inventory tab's "Weapons & Shields"
     // section. The `melee` Item handles the Strikes section
@@ -285,14 +331,25 @@ export function buildPf2eCarriedItems(
 
 
 function translateItem(
-  item: Pf2eActionItem,
-  opts: BuildItemsOptions,
+  item:        Pf2eActionItem,
+  opts:        BuildItemsOptions,
+  spellIdMap:  Map<Pf2eActionItem, string>,
+  entries:     Pf2eItemData[],
 ): Pf2eItemData {
   const decoratedName  = decorateName(item, opts.actorName);
   const foundryItemType = mapItemType(item.type, item);
-  const system          = buildSystem(item, foundryItemType, item.type);
+  // Phase 2 (#48): spells need their `system.location.value` set to
+  // the parent SpellcastingEntry's _id so the Spells tab renders.
+  // Pick tradition entry for regular spells, focus entry for focus
+  // spells; null when no matching entry was emitted.
+  const parentEntryId = (item.type === "spell" || item.type === "focus_spell")
+    ? _findParentEntryId(item, entries)
+    : null;
+  const system = buildSystem(item, foundryItemType, item.type, parentEntryId);
+  const preMintedId = spellIdMap.get(item);
 
   return {
+    ...(preMintedId ? { _id: preMintedId } : {}),
     name: decoratedName,
     type: foundryItemType,
     system,
@@ -306,6 +363,27 @@ function translateItem(
       },
     },
   };
+}
+
+
+/** Pick the parent SpellcastingEntry _id for a given spell item.
+ *  Focus spells (type=focus_spell OR focus_cost > 0) link to the
+ *  focus entry; ordinary spells link to the tradition entry. Returns
+ *  null when no matching entry was emitted — the spell still creates
+ *  cleanly but won't render on the Spells tab until manually moved. */
+function _findParentEntryId(
+  item:    Pf2eActionItem,
+  entries: Pf2eItemData[],
+): string | null {
+  const isFocus = item.type === "focus_spell" || (item.focus_cost ?? 0) > 0;
+  for (const entry of entries) {
+    if (entry.type !== "spellcastingEntry") continue;
+    const prepared = (entry.system as { prepared?: { value?: string } }).prepared;
+    const preparedVal = prepared?.value ?? "";
+    if (isFocus && preparedVal === "focus") return entry._id ?? null;
+    if (!isFocus && preparedVal !== "focus") return entry._id ?? null;
+  }
+  return null;
 }
 
 
@@ -379,11 +457,15 @@ function _actionCostFields(cost: Pf2eActionItem["action_cost"]): {
 /** Build the `system` slot for a given item, branching on the
  *  Foundry Item type. `sourceType` is the original dm-assistant
  *  action type (strike/focus_spell/etc.) which carries info beyond
- *  the Foundry type (e.g. focus_spell vs spell discriminator). */
+ *  the Foundry type (e.g. focus_spell vs spell discriminator).
+ *  `parentEntryId` is the SpellcastingEntry `_id` a spell links to
+ *  via `system.location.value` (#48 Phase 2); null for non-spells
+ *  or when no entry was emitted. */
 function buildSystem(
-  item:        Pf2eActionItem,
-  foundryType: FoundryPf2eItemType,
-  sourceType:  Pf2eActionItemType,
+  item:          Pf2eActionItem,
+  foundryType:   FoundryPf2eItemType,
+  sourceType:    Pf2eActionItemType,
+  parentEntryId: string | null,
 ): Record<string, unknown> {
   const baseDescription = renderMarkdown(buildDescriptionMarkdown(item));
   const traits          = item.traits ?? [];
@@ -393,7 +475,7 @@ function buildSystem(
     return _buildStrikeSystem(item, baseDescription, traits);
   }
   if (foundryType === "spell") {
-    return _buildSpellSystem(item, baseDescription, traits, actionCost, sourceType);
+    return _buildSpellSystem(item, baseDescription, traits, actionCost, sourceType, parentEntryId);
   }
   if (foundryType === "action") {
     return _buildActionSystem(item, baseDescription, traits, actionCost);
@@ -516,20 +598,24 @@ function _buildStrikeSystem(
  *  the Spell schema carries many required fields (target / range /
  *  time / duration / cost / counteraction / etc).
  *
- *  KNOWN GAP (bridge#48 PR follow-up): for spells to render on the
- *  Foundry PF2e sheet's Spells tab, each spell needs its
- *  `location.value` set to the ID of a SpellcastingEntry Item also
- *  embedded on the actor. This translator does NOT yet create that
- *  entry — Phase 2 work. For now `location.value: null` means
- *  "unattached spell" — the doc will validate and create, but the
- *  sheet's Spells tab will be empty. The operator can manually move
- *  the spells to a spellcasting entry from the sidebar. */
+ *  Phase 2 (#48): `system.location.value` carries the parent
+ *  SpellcastingEntry `_id` so the Spells tab renders the spell under
+ *  the right entry. Null when no entry was emitted — the doc still
+ *  creates cleanly but won't show on the Spells tab until manually
+ *  moved.
+ *
+ *  Tradition handling: focus spells get `traits.traditions = []`
+ *  intentionally — PF2e v8's spell `_preUpdate` hook unconditionally
+ *  clears traditions on focus spells (spell/document.ts:1172-1178),
+ *  so the parent focus SpellcastingEntry's `tradition.value` is the
+ *  source of truth at sheet-render time. */
 function _buildSpellSystem(
-  item:        Pf2eActionItem,
-  description: string,
-  traits:      string[],
-  actionCost:  ReturnType<typeof _actionCostFields>,
-  sourceType:  Pf2eActionItemType,
+  item:          Pf2eActionItem,
+  description:   string,
+  traits:        string[],
+  actionCost:    ReturnType<typeof _actionCostFields>,
+  sourceType:    Pf2eActionItemType,
+  parentEntryId: string | null,
 ): Record<string, unknown> {
   const rank      = item.rank ?? 0;
   const tradition = item.tradition ?? "";
@@ -541,6 +627,14 @@ function _buildSpellSystem(
   const sysTraits = [...traits];
   if (isFocus)   sysTraits.push("focus");
   if (isCantrip) sysTraits.push("cantrip");
+
+  // Focus spells: PF2e v8 strips `traits.traditions` in spell
+  // `_preUpdate` (spell/document.ts:1172-1178) regardless of whether
+  // the spell links to a tradition. Emit `[]` upfront so the on-disk
+  // value matches the post-migration value — the parent focus
+  // SpellcastingEntry's `tradition.value` carries the real tradition
+  // at render time.
+  const traditions: string[] = isFocus ? [] : (tradition ? [tradition] : []);
 
   // Damage: PF2e Spell uses `system.damage` (NOT damageRolls like
   // strikes) — Record<key, {formula, type, category, ...}>.
@@ -560,7 +654,7 @@ function _buildSpellSystem(
     description: { value: description, gm: "" },
     traits: {
       value:      sysTraits,
-      traditions: tradition ? [tradition] : [],
+      traditions,
       rarity:     "common",
       otherTags:  [],
     },
@@ -584,13 +678,210 @@ function _buildSpellSystem(
     defense:   null,
     damage:    damageBlock,
     location: {
-      value:             null,
+      value:             parentEntryId,
       signature:         false,
       heightenedLevel:   null,
       autoHeightenLevel: isCantrip || isFocus ? null : null,
     },
     ritual: null,
   };
+}
+
+
+// ─── SpellcastingEntry emission (#48 Phase 2) ──────────────────────────────
+
+
+/** Mint a 16-char base62 Foundry-style ID. Uses Web Crypto when
+ *  available (browser + Foundry runtime); falls back to Math.random
+ *  for vitest where `crypto.getRandomValues` may be unstubbed. The
+ *  charset matches `foundry.utils.randomID` (a-z, A-Z, 0-9) so a
+ *  bridge-side-minted _id is indistinguishable from a Foundry-minted
+ *  one at the createEmbeddedDocuments boundary. */
+function _randomFoundryId(): string {
+  const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const len = 16;
+  let out = "";
+  const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  if (cryptoObj?.getRandomValues) {
+    const bytes = new Uint8Array(len);
+    cryptoObj.getRandomValues(bytes);
+    for (let i = 0; i < len; i++) {
+      out += charset[bytes[i]! % charset.length];
+    }
+    return out;
+  }
+  for (let i = 0; i < len; i++) {
+    out += charset[Math.floor(Math.random() * charset.length)];
+  }
+  return out;
+}
+
+
+/** Build up to two SpellcastingEntry Items from the spell items in
+ *  the actions sidecar + the actor-level spellcasting summary in the
+ *  stats sidecar.
+ *
+ *  Output rules:
+ *   - Tradition entry (prepared/spontaneous/innate) emitted iff at
+ *     least one `type=spell` item exists. Slot counts come from the
+ *     count of prepared spells per rank in the actions sidecar.
+ *   - Focus entry (prepared.value="focus") emitted iff at least one
+ *     `type=focus_spell` item exists. Slots stay empty — focus
+ *     spells don't use rank slots, they use the focus pool from
+ *     `system.resources.focus` on the actor.
+ *   - Both entries draw their `spelldc` (DC + spell attack) from
+ *     `opts.spellcasting`. When missing, the entry still emits with
+ *     zeroes so the Spells tab structure is correct and the operator
+ *     can hand-edit. */
+function _buildSpellcastingEntries(
+  items:       readonly Pf2eActionItem[],
+  spellIdMap:  Map<Pf2eActionItem, string>,
+  opts:        BuildItemsOptions,
+): Pf2eItemData[] {
+  const spells      = items.filter((i) => i.type === "spell");
+  const focusSpells = items.filter((i) => i.type === "focus_spell");
+  if (spells.length === 0 && focusSpells.length === 0) return [];
+
+  const meta      = opts.spellcasting ?? {};
+  const tradition: Pf2eTradition = meta.tradition ?? "";
+  const style     = meta.style ?? "prepared";  // default for NPCs
+  const dc        = meta.dc ?? 0;
+  const attack    = meta.attack ?? 0;
+
+  const out: Pf2eItemData[] = [];
+
+  if (spells.length > 0) {
+    out.push(_buildTraditionEntry(spells, spellIdMap, tradition, style, dc, attack));
+  }
+  if (focusSpells.length > 0) {
+    out.push(_buildFocusEntry(tradition, dc, attack));
+  }
+  return out;
+}
+
+
+/** Build the tradition-bound SpellcastingEntry. For prepared casters
+ *  the slots' `prepared` array enumerates the spell `_id` references
+ *  per rank; for spontaneous casters the prepared array stays empty
+ *  (spontaneous casters draw from spells known, not per-day prep). */
+function _buildTraditionEntry(
+  spells:     readonly Pf2eActionItem[],
+  spellIdMap: Map<Pf2eActionItem, string>,
+  tradition:  Pf2eTradition,
+  style:      string,
+  dc:         number,
+  attack:     number,
+): Pf2eItemData {
+  const slots = _buildPreparedSlots(spells, spellIdMap, style);
+  const name  = _formatEntryName(tradition, style);
+
+  return {
+    _id:  _randomFoundryId(),
+    name,
+    type: "spellcastingEntry",
+    system: {
+      ability:           { value: "" },                   // NPCs leave empty; actor stats drive
+      spelldc:           { dc, value: attack, mod: 0 },
+      tradition:         { value: tradition },
+      prepared:          { value: style },
+      showSlotlessLevels: { value: false },
+      proficiency:       { slug: "", value: 0 },
+      autoHeightenLevel: { value: null },
+      slots,
+      traits: { value: [], otherTags: [], rarity: "common" },
+    },
+    flags: {
+      [MODULE_ID]: {
+        slug:   `spellcasting-${tradition || "unknown"}-${style}`,
+        source: ITEM_SOURCE_MARKER,
+        origin_name: name,
+        compendium_source: null,
+        object_slug:       null,
+      },
+    },
+  };
+}
+
+
+/** Build the focus-pool SpellcastingEntry. Focus spells don't use
+ *  rank slots so `slots` stays empty — the focus pool is the
+ *  actor-level `system.resources.focus` field on the NPC. Tradition
+ *  inherits the actor's main tradition (bestiary convention; cf.
+ *  aasimar-redeemer's "Champion Devotion Spells" carrying
+ *  tradition.value=divine despite being a focus entry). */
+function _buildFocusEntry(
+  tradition: Pf2eTradition,
+  dc:        number,
+  attack:    number,
+): Pf2eItemData {
+  return {
+    _id:  _randomFoundryId(),
+    name: "Focus Spells",
+    type: "spellcastingEntry",
+    system: {
+      ability:           { value: "" },
+      spelldc:           { dc, value: attack, mod: 0 },
+      tradition:         { value: tradition },
+      prepared:          { value: "focus" },
+      showSlotlessLevels: { value: false },
+      proficiency:       { slug: "", value: 0 },
+      autoHeightenLevel: { value: null },
+      slots:             {},
+      traits: { value: [], otherTags: [], rarity: "common" },
+    },
+    flags: {
+      [MODULE_ID]: {
+        slug:   "spellcasting-focus",
+        source: ITEM_SOURCE_MARKER,
+        origin_name: "Focus Spells",
+        compendium_source: null,
+        object_slug:       null,
+      },
+    },
+  };
+}
+
+
+/** Group spells by rank → build the `slots.slotN` map. Prepared
+ *  casters: `prepared` is the ordered list of spell _ids at that
+ *  rank; `max` is the count. Spontaneous casters: `prepared` stays
+ *  empty (spells known live in the spell items themselves); `max`
+ *  still uses the count as a best-effort spells-per-day approximation
+ *  the operator can correct in Foundry. */
+function _buildPreparedSlots(
+  spells:     readonly Pf2eActionItem[],
+  spellIdMap: Map<Pf2eActionItem, string>,
+  style:      string,
+): Record<string, { max: number; prepared: { id: string }[] }> {
+  const byRank = new Map<number, Pf2eActionItem[]>();
+  for (const s of spells) {
+    const rank = s.rank ?? 0;
+    if (!byRank.has(rank)) byRank.set(rank, []);
+    byRank.get(rank)!.push(s);
+  }
+  const out: Record<string, { max: number; prepared: { id: string }[] }> = {};
+  for (const [rank, group] of byRank) {
+    const slotKey = `slot${rank}`;
+    const ids = group.map((s) => spellIdMap.get(s)).filter((id): id is string => Boolean(id));
+    out[slotKey] = {
+      max:      ids.length,
+      prepared: style === "prepared" ? ids.map((id) => ({ id })) : [],
+    };
+  }
+  return out;
+}
+
+
+/** "Arcane Prepared Spells" / "Divine Spontaneous Spells" / etc. —
+ *  the conventional bestiary entry name. Falls back to a tradition-
+ *  free name when the upstream omitted it. */
+function _formatEntryName(tradition: Pf2eTradition, style: string): string {
+  const traditionWord = tradition
+    ? tradition.charAt(0).toUpperCase() + tradition.slice(1)
+    : "";
+  const styleWord = style.charAt(0).toUpperCase() + style.slice(1);
+  if (traditionWord) return `${traditionWord} ${styleWord} Spells`;
+  return `${styleWord} Spells`;
 }
 
 

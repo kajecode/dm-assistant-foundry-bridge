@@ -416,7 +416,17 @@ function buildActorItems(
 
   if (rawActions.ruleset === "pf2e") {
     try {
-      return buildPf2eItems(rawActions as Pf2eStatsActions, { actorName });
+      // Phase 2 (#48): thread `stats.spellcasting` (DC + attack +
+      // tradition + style + focus_points) into the items builder so
+      // it can emit SpellcastingEntry parents and link each spell to
+      // its parent via `system.location.value`.
+      const rawStatsForSpells = payload.front_matter.stats as
+        | { ruleset?: string; spellcasting?: unknown }
+        | undefined;
+      const spellcasting = rawStatsForSpells?.ruleset === "pf2e"
+        ? (rawStatsForSpells.spellcasting as Parameters<typeof buildPf2eItems>[1]["spellcasting"])
+        : undefined;
+      return buildPf2eItems(rawActions as Pf2eStatsActions, { actorName, spellcasting });
     } catch (e) {
       log.warn("pf2e items translation failed; importing without embedded items", e);
       return [];

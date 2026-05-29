@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { MODULE_ID }                          from "../src/translators/common/buildActorData.js";
 import { ITEM_SOURCE_MARKER, buildPf2eItems, type Pf2eItemData }
   from "../src/translators/pf2e/items.js";
-import type { Pf2eStatsActions } from "../src/translators/pf2e/types.js";
+import type { Pf2eActionItem, Pf2eStatsActions } from "../src/translators/pf2e/types.js";
 
 
 function _strike(): Pf2eStatsActions {
@@ -180,34 +180,52 @@ describe("buildPf2eItems — strike", () => {
 
 describe("buildPf2eItems — focus_spell", () => {
   const items = buildPf2eItems(_focusSpell(), _opts());
+  // Phase 2 (#48): focus_spell action items now produce TWO outputs:
+  //   [0] a focus SpellcastingEntry Item (parent for the Spells tab)
+  //   [1] the spell Item itself
+  const focusEntry = items.find((i) => i.type === "spellcastingEntry")!;
+  const spellItem  = items.find((i) => i.type === "spell")!;
 
-  it("maps to Foundry pf2e type=spell (NOT weapon)", () => {
-    expect(items[0]!.type).toBe("spell");
+  it("emits a parent focus SpellcastingEntry Item", () => {
+    expect(focusEntry).toBeDefined();
+    expect(focusEntry.type).toBe("spellcastingEntry");
+    expect(focusEntry.name).toBe("Focus Spells");
+    const sys = focusEntry.system as { prepared: { value: string } };
+    expect(sys.prepared.value).toBe("focus");
+  });
+
+  it("maps focus_spell to Foundry pf2e type=spell (NOT weapon)", () => {
+    expect(spellItem.type).toBe("spell");
   });
 
   it("adds 'focus' to traits.value when source type was focus_spell", () => {
-    const sys = items[0]!.system as { traits: { value: string[] } };
+    const sys = spellItem.system as { traits: { value: string[] } };
     expect(sys.traits.value).toContain("focus");
   });
 
   it("propagates rank as system.level.value (level >= 1 per PF2e schema)", () => {
-    const sys = items[0]!.system as { level: { value: number } };
+    const sys = spellItem.system as { level: { value: number } };
     expect(sys.level.value).toBe(1);
   });
 
-  it("propagates tradition as traits.traditions array", () => {
-    const sys = items[0]!.system as { traits: { traditions: string[]; value: string[] } };
-    expect(sys.traits.traditions).toEqual(["arcane"]);
+  it("emits empty traits.traditions on focus spells (PF2e v8 strips them)", () => {
+    // PF2e v8 spell `_preUpdate` unconditionally clears
+    // `traits.traditions` when `traits.value` includes "focus"
+    // (spell/document.ts:1172-1178). Emit `[]` upfront so the
+    // pre-create state matches post-update; the parent focus
+    // SpellcastingEntry's `tradition.value` carries the real tradition.
+    const sys = spellItem.system as { traits: { traditions: string[]; value: string[] } };
+    expect(sys.traits.traditions).toEqual([]);
     expect(sys.traits.value)     .toContain("Force");
   });
 
-  it("emits location.value=null (spellcasting entry linking is Phase 2)", () => {
-    const sys = items[0]!.system as { location: { value: string | null } };
-    expect(sys.location.value).toBeNull();
+  it("links system.location.value to the focus entry's _id", () => {
+    const sys = spellItem.system as { location: { value: string | null } };
+    expect(sys.location.value).toBe(focusEntry._id);
   });
 
   it("does NOT decorate spell names with actor suffix", () => {
-    expect(items[0]!.name).toBe("Force Bolt");
+    expect(spellItem.name).toBe("Force Bolt");
   });
 });
 
@@ -278,11 +296,174 @@ describe("buildPf2eItems — defence", () => {
   it("emits source flag on every translated item", () => {
     const all = [..._strike().items, ..._focusSpell().items, ..._reaction().items];
     const items = buildPf2eItems({ ruleset: "pf2e", items: all }, _opts());
-    // Strike contributes 2 items (melee + paired weapon); focus
-    // spell + reaction contribute 1 each → 4 total.
-    expect(items.length).toBe(4);
+    // Strike → 2 items (melee + paired weapon); focus spell → 2
+    // (focus SpellcastingEntry parent + the spell itself, Phase 2);
+    // reaction → 1; total 5.
+    expect(items.length).toBe(5);
     for (const it of items) {
       expect((it as Pf2eItemData).flags[MODULE_ID].source).toBe(ITEM_SOURCE_MARKER);
     }
+  });
+});
+
+
+// ─── SpellcastingEntry emission (Phase 2, #48) ─────────────────────────────
+
+
+function _arcaneSpell(rank: number, name: string): Pf2eActionItem {
+  return {
+    name,
+    type:        "spell",
+    action_cost: "2",
+    rank,
+    tradition:   "arcane",
+    description: "",
+  };
+}
+
+
+describe("buildPf2eItems — SpellcastingEntry emission", () => {
+  it("does NOT emit a SpellcastingEntry when there are no spells", () => {
+    const noSpells: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [..._strike().items, ..._reaction().items],
+    };
+    const items = buildPf2eItems(noSpells, _opts());
+    expect(items.find((i) => i.type === "spellcastingEntry")).toBeUndefined();
+  });
+
+  it("emits a single tradition entry when only ordinary spells exist", () => {
+    const onlySpells: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [_arcaneSpell(0, "ray of frost"), _arcaneSpell(1, "magic missile")],
+    };
+    const items = buildPf2eItems(onlySpells, {
+      actorName:    "Eldrin",
+      spellcasting: { tradition: "arcane", style: "prepared", dc: 24, attack: 16 },
+    });
+    const entries = items.filter((i) => i.type === "spellcastingEntry");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.name).toBe("Arcane Prepared Spells");
+    const sys = entries[0]!.system as {
+      tradition: { value: string };
+      prepared:  { value: string };
+      spelldc:   { dc: number; value: number };
+    };
+    expect(sys.tradition.value).toBe("arcane");
+    expect(sys.prepared.value) .toBe("prepared");
+    expect(sys.spelldc.dc)     .toBe(24);
+    expect(sys.spelldc.value)  .toBe(16);
+  });
+
+  it("emits BOTH tradition + focus entries when both spell kinds exist", () => {
+    const mixed: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [..._focusSpell().items, _arcaneSpell(1, "magic missile")],
+    };
+    const items = buildPf2eItems(mixed, {
+      actorName:    "Eldrin",
+      spellcasting: { tradition: "arcane", style: "prepared", dc: 24, attack: 16 },
+    });
+    const entries = items.filter((i) => i.type === "spellcastingEntry");
+    expect(entries).toHaveLength(2);
+    const traditionEntry = entries.find(
+      (e) => (e.system as { prepared: { value: string } }).prepared.value === "prepared",
+    )!;
+    const focusEntry = entries.find(
+      (e) => (e.system as { prepared: { value: string } }).prepared.value === "focus",
+    )!;
+    expect(traditionEntry.name).toBe("Arcane Prepared Spells");
+    expect(focusEntry.name)    .toBe("Focus Spells");
+    // Focus entry inherits the actor's tradition (bestiary convention).
+    expect((focusEntry.system as { tradition: { value: string } }).tradition.value)
+      .toBe("arcane");
+  });
+
+  it("populates slots.slotN.prepared with spell _id references", () => {
+    const prep: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [
+        _arcaneSpell(0, "ray of frost"),
+        _arcaneSpell(0, "detect magic"),
+        _arcaneSpell(1, "magic missile"),
+        _arcaneSpell(1, "shield"),
+        _arcaneSpell(3, "fireball"),
+      ],
+    };
+    const items = buildPf2eItems(prep, {
+      actorName:    "Eldrin",
+      spellcasting: { tradition: "arcane", style: "prepared", dc: 24, attack: 16 },
+    });
+    const entry = items.find((i) => i.type === "spellcastingEntry")!;
+    const sys = entry.system as {
+      slots: Record<string, { max: number; prepared: { id: string }[] }>;
+    };
+    // Each rank gets a slotN entry with max == count and a prepared
+    // array carrying the spell-item _id references.
+    expect(sys.slots["slot0"]!.max).toBe(2);
+    expect(sys.slots["slot1"]!.max).toBe(2);
+    expect(sys.slots["slot3"]!.max).toBe(1);
+
+    // Each preparation `id` must be a real spell Item _id in the output.
+    const spellIds = new Set(
+      items.filter((i) => i.type === "spell").map((i) => i._id),
+    );
+    for (const slotKey of Object.keys(sys.slots)) {
+      for (const prep of sys.slots[slotKey]!.prepared) {
+        expect(spellIds.has(prep.id)).toBe(true);
+      }
+    }
+  });
+
+  it("spontaneous casters get empty slots.slotN.prepared (spells known, not prepared)", () => {
+    const spontaneous: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [_arcaneSpell(1, "magic missile"), _arcaneSpell(1, "shield")],
+    };
+    const items = buildPf2eItems(spontaneous, {
+      actorName:    "Sorcerer",
+      spellcasting: { tradition: "arcane", style: "spontaneous", dc: 22, attack: 14 },
+    });
+    const entry = items.find((i) => i.type === "spellcastingEntry")!;
+    const sys = entry.system as {
+      prepared: { value: string };
+      slots:    Record<string, { max: number; prepared: { id: string }[] }>;
+    };
+    expect(sys.prepared.value).toBe("spontaneous");
+    expect(sys.slots["slot1"]!.max)            .toBe(2);
+    expect(sys.slots["slot1"]!.prepared).toEqual([]);
+  });
+
+  it("ordinary spells link to the tradition entry's _id", () => {
+    const onlySpells: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [_arcaneSpell(1, "magic missile")],
+    };
+    const items = buildPf2eItems(onlySpells, {
+      actorName:    "Eldrin",
+      spellcasting: { tradition: "arcane", style: "prepared", dc: 24, attack: 16 },
+    });
+    const entry = items.find((i) => i.type === "spellcastingEntry")!;
+    const spell = items.find((i) => i.type === "spell")!;
+    const sys   = spell.system as { location: { value: string | null } };
+    expect(sys.location.value).toBe(entry._id);
+  });
+
+  it("falls back to zero DC/attack when stats.spellcasting is missing", () => {
+    const onlySpells: Pf2eStatsActions = {
+      ruleset: "pf2e",
+      items:   [_arcaneSpell(1, "magic missile")],
+    };
+    // No spellcasting field — should still emit an entry so the
+    // Spells tab structures correctly; operator hand-edits DC/attack.
+    const items = buildPf2eItems(onlySpells, { actorName: "Mystery" });
+    const entry = items.find((i) => i.type === "spellcastingEntry")!;
+    const sys = entry.system as {
+      spelldc:   { dc: number; value: number };
+      tradition: { value: string };
+    };
+    expect(sys.spelldc.dc)     .toBe(0);
+    expect(sys.spelldc.value)  .toBe(0);
+    expect(sys.tradition.value).toBe("");
   });
 });
