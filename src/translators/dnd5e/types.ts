@@ -131,3 +131,48 @@ export interface ActionsFromPayload {
   ruleset: string;
   items:   ActionItemFromPayload[];
 }
+
+
+// ─── Object mechanics sidecar (bridge ← dm-assistant#581, contract 0.7.1) ────
+//
+// The `front_matter.stats` block on `GET /foundry/object/{slug}` (v2b).
+// Mirrors `api/core/object_stats.py::ObjectStats` — change together.
+
+export type ObjectStatsKind =
+  | "weapon" | "equipment" | "consumable" | "tool" | "loot";
+
+export interface ObjectStatsDamage {
+  formula?: string;
+  types?:   string[];
+}
+
+export interface ObjectStatsAttack {
+  to_hit?:     number;
+  properties?: string[];
+}
+
+export interface ObjectStatsRange {
+  value?: number;
+  long?:  number;
+  units?: "ft" | "m";
+  reach?: number;
+}
+
+export interface ObjectStatsUses {
+  max?: number;
+  per?: "" | "day" | "dawn" | "dusk" | "short-rest" | "long-rest" | "charges";
+}
+
+/** `front_matter.stats` for a v2b Object. All mechanics sub-blocks are
+ *  optional — a `loot` trinket carries only `ruleset` + `kind`. */
+export interface ObjectStatsFromPayload {
+  ruleset:     string;
+  kind:        ObjectStatsKind;
+  rarity?:     string;
+  attunement?: boolean;
+  properties?: string[];
+  damage?:     ObjectStatsDamage | null;
+  attack?:     ObjectStatsAttack | null;
+  range?:      ObjectStatsRange  | null;
+  uses?:       ObjectStatsUses   | null;
+}

@@ -132,7 +132,7 @@ function translateItem(
   opts: BuildItemsOptions,
 ): DnD5eItemData {
   const decoratedName = decorateName(item, opts.actorName);
-  const system        = buildSystem(item);
+  const system        = buildItemSystem(item);
 
   return {
     name: decoratedName,
@@ -166,8 +166,14 @@ function decorateName(item: ActionItemFromPayload, actorName: string): string {
 
 /** Build the dnd5e `Item.system` block for a translated item. Common
  *  fields (description, activation, uses) apply to every type; the
- *  per-type extensions (damage + attack for weapons, etc.) layer on. */
-function buildSystem(item: ActionItemFromPayload): Record<string, unknown> {
+ *  per-type extensions (damage + attack for weapons, etc.) layer on.
+ *
+ *  Exported so the Object mechanics translator (#581 / `objectStats.ts`)
+ *  can reuse the exact same per-type system synthesis (damage parts +
+ *  attack + range + the minimal weapon `activities`) by adapting an
+ *  `ObjectStats` sidecar into this `ActionItemFromPayload` shape — one
+ *  source of truth for dnd5e Item.system so the two never drift. */
+export function buildItemSystem(item: ActionItemFromPayload): Record<string, unknown> {
   const description = item.description ?? "";
   const system: Record<string, unknown> = {
     description: {
