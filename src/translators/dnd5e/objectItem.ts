@@ -28,6 +28,7 @@ import {
   ITEM_SOURCE_MARKER,
   type DnD5eItemData,
 } from "./items.js";
+import { buildObjectStatsSystem, isObjectStats } from "./objectStats.js";
 import type { ActionItemType } from "./types.js";
 
 const _OBJECT_ALLOWED: ReadonlySet<ActionItemType> = new Set<ActionItemType>([
@@ -94,6 +95,23 @@ export function buildObjectItemData(
     : identity.fallbackImg;
   const img = rawImg ? withImageExtensionHint(rawImg) : rawImg;
 
+  // v2a narrative stub: authored description only. v2b (#581) layers the
+  // optional `front_matter.stats` mechanics (damage / attack / range /
+  // activities / rarity / attunement) on top when a dnd5e sidecar is
+  // present; absent / non-dnd5e → narrative-only, matching the server's
+  // lenient merge.
+  const system: Record<string, unknown> = {
+    description: {
+      value:        renderMarkdown(obj.description_md ?? ""),
+      chat:         "",
+      unidentified: "",
+    },
+  };
+  const stats = (obj.front_matter as Record<string, unknown> | undefined)?.stats;
+  if (isObjectStats(stats)) {
+    Object.assign(system, buildObjectStatsSystem(stats, obj.name));
+  }
+
   return {
     // The authored object's real campaign name is authoritative —
     // NOT the `(actor)`-decorated stub display name (that decoration
@@ -101,13 +119,7 @@ export function buildObjectItemData(
     name: obj.name,
     type: coerceObjectItemType(obj.item_type),
     img,
-    system: {
-      description: {
-        value:        renderMarkdown(obj.description_md ?? ""),
-        chat:         "",
-        unidentified: "",
-      },
-    },
+    system,
     flags: {
       [MODULE_ID]: {
         slug:              identity.slug,
