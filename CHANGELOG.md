@@ -15,6 +15,16 @@ dm-assistant `/foundry/*` endpoint family) via the
 older dm-assistant deployments; flag it explicitly in the entry below.
 
 
+## [0.17.0] — 2026-06-03
+
+### Added
+
+- **D&D 5e Object mechanics — `front_matter.stats` → working attack + damage** (dm-assistant#581 v2b, PR #50). v2a (#504) resolved a dm-a Objects-Library object to a narrative-only Foundry Item (authored name + DM lore + image, stub `system`). v2b reads the optional **`front_matter.stats`** mechanics sidecar now emitted by `GET /foundry/object/{slug}` (dm-assistant ≥ 0.7.1) so a resolved homebrew weapon gets a real attack + damage roll.
+  - New `src/translators/dnd5e/objectStats.ts` — `buildObjectStatsSystem` adapts the `ObjectStats` sidecar into the actions translator's `ActionItemFromPayload` shape and **reuses `buildItemSystem`** (exported from `items.ts`, formerly the local `buildSystem`), so the object and actor item paths share one source of truth for damage parts, attack, range, and the minimal weapon `activities` synthesis. Object-only fields layer on top: rarity (kebab → camel, `very-rare` → `veryRare`) and attunement. `isObjectStats` is a defensive runtime guard.
+  - `objectItem.ts` layers the mechanics onto the v2a narrative system when a dnd5e sidecar is present; absent / non-dnd5e / malformed → narrative-only, matching the server-side lenient merge. `types.ts` adds `ObjectStatsFromPayload` (mirrors `api/core/object_stats.py::ObjectStats`).
+  - **`min-api-contract-version` unchanged (0.7.0).** The translator feature-detects the `stats` key, so this build works against both 0.7.0 (no mechanics) and 0.7.1+ (mechanics populated) dm-assistant deployments — object mechanics simply require dm-a ≥ 0.7.1 to be *populated*.
+  - +14 tests (`tests/dnd5e-objectStats.test.ts`): weapon / ranged / loot / consumable translation, the `isObjectStats` guard, and `buildObjectItemData` integration (present / absent / malformed). Full suite 453 green.
+
 ## [0.16.0] — 2026-05-29
 
 ### Added
