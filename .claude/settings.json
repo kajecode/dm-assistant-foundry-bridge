@@ -1,0 +1,55 @@
+{
+  "companyAnnouncements": [
+    "kajecode Agentic Dev Kit v0.1.0\nType / to see every command.\n\n  <arg> = required   [arg] = optional\n  slug   = a Jira key (KAP-1234, KAJE-567) or a kebab-case name for non-ticketed work,\n           filed under KAP-0000 (add-dark-mode -> KAP-0000-add-dark-mode)\n  prompt = free-form description of the task\n  target = what to review: current diff (default), a PR number/URL, or a path\n\n  Formal AI-DLC\n    /aidlc-reverse-engineering        Analyze an existing repo into brownfield context, then stop.\n    /aidlc-inception <slug> [prompt]  Run inception locally (requirements -> stories -> planning -> design).\n    /aidlc-construction <slug>        Start/resume the staged build loop against inception artifacts.\n    /aidlc-status [slug]              Lifecycle status of AI-DLC efforts (one slug, or all).\n\n  Lightweight dev\n    /dev <slug> [prompt]            Plan -> review -> build for small tasks, no full ceremony.\n    /dev-status [slug]                Progress of your /dev efforts.\n\n  Review gate (read-only; each writes a findings .md; vpe-specs personas, built-in fallback)\n    /vpeng-review [slug] [target]     Principal-engineer review.\n    /varch-review [slug] [target]     Architect review.\n    /vsec-review  [slug] [target]     Security review.\n    /review-gate  [slug] [target]     All three review lenses in parallel, aggregated.\n\n  Utility\n    /clear                            Start a fresh conversation, keeping project memory — the per-task reset.\n    /commit [message]                 Commit the current diff; writes the message for you (or pass your own). No push.\n    /pr [slug]                        Open a PR with a generated description + ticket link.\n    /audit-changes [slug]             Capture ad-hoc session work into the AI-DLC audit trail.\n    /vpe-specs-sync                   Refresh the vpe-specs context plane (personas + standards)."
+  ],
+  "permissions": {
+    "additionalDirectories": [
+      "../vpe-specs"
+    ],
+    "allow": [
+      "Read(**)",
+      "Edit(**)",
+      "Write(**)",
+      "Bash(rm *)",
+      "Bash(rm -r *)",
+      "Bash(rm -rf *)",
+      "Bash(rmdir *)",
+      "Bash(mv *)",
+      "Bash(mkdir *)",
+      "Bash(touch *)",
+      "Bash(git status *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git rev-parse *)",
+      "Bash(git fetch *)",
+      "Bash(git pull *)",
+      "Bash(git push *)",
+      "Bash(git branch *)",
+      "Bash(git checkout *)",
+      "Bash(git switch *)",
+      "Bash(git stash *)",
+      "Bash(git restore *)",
+      "Bash(git tag *)",
+      "Bash(git remote *)",
+      "Bash(git clone *)",
+      "Bash(git submodule *)",
+      "Bash(git config *)",
+      "Bash(gh pr *)"
+    ],
+    "ask": [
+      "Bash(git merge *)",
+      "Bash(gh pr merge *)",
+      "Bash(git rm *)",
+      "Bash(git clean *)",
+      "Bash(git branch -d *)",
+      "Bash(git branch -D *)",
+      "Bash(git branch *delete*)",
+      "Bash(git push *delete*)",
+      "Bash(git push -d *)",
+      "Bash(git reset --hard *)"
+    ]
+  }
+}
