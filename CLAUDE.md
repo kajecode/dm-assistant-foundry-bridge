@@ -26,7 +26,7 @@ assuming this doc is exhaustive.
 A full reverse-engineering pass (business overview, architecture, code structure, API docs, component
 inventory, tech stack, dependencies, code-quality assessment) lives at
 `kaje-agentic-dev/aidlc-docs/reverse-engineering/` — treat it as a quick-reference map to orient in the
-codebase, not as a replacement for reading the code. Re-run `/aidlc-reverse-engineering` after significant
+codebase, not as a replacement for reading the code. Re-run `/kaje:aidlc-reverse-engineering` after significant
 changes to keep it current.
 
 ## What this module is
